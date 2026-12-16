@@ -160,25 +160,25 @@ class VitaminCleanerTest {
         }
 
         // SELF header
-        u32(0x00, 0x00454353)
-        u32(0x04, 3)
+        u32(0x00, 0x00454353L)
+        u32(0x04, 3L)
         u16(0x08, 0)
         u16(0x0A, 1)
-        u32(0x0C, 0)
+        u32(0x0C, 0L)
         u64(0x10, headerLen.toLong())
-        u64(0x18, 0x1000)
+        u64(0x18, 0x1000L)
         u64(0x20, data.size.toLong())
-        u64(0x28, 0)
-        u64(0x30, 0)
-        u64(0x38, 0)
-        u64(0x40, 0xA0)
-        u64(0x48, 0xE0)
-        u64(0x50, 0)
-        u64(0x58, 0)
-        u64(0x60, 0)
-        u64(0x68, 0)
-        u64(0x70, 0)
-        u64(0x78, 0)
+        u64(0x28, 0L)
+        u64(0x30, 0L)
+        u64(0x38, 0L)
+        u64(0x40, 0xA0L)
+        u64(0x48, 0xE0L)
+        u64(0x50, 0L)
+        u64(0x58, 0L)
+        u64(0x60, 0L)
+        u64(0x68, 0L)
+        u64(0x70, 0L)
+        u64(0x78, 0L)
 
         // ELF header
         val e = 0xA0
@@ -191,24 +191,24 @@ class VitaminCleanerTest {
         u8(e + 6, 1)
         u16(e + 16, 0xFE00)
         u16(e + 18, 40)
-        u32(e + 20, 1)
-        u32(e + 24, 0x100) // e_entry: segment 0, offset 0x100
-        u32(e + 28, 0xE0)
-        u32(e + 32, 0)
-        u32(e + 36, 0x5000000)
+        u32(e + 20, 1L)
+        u32(e + 24, 0x100L) // e_entry: segment 0, offset 0x100
+        u32(e + 28, 0xE0L)
+        u32(e + 32, 0L)
+        u32(e + 36, 0x5000000L)
         u16(e + 40, 52)
         u16(e + 42, 32)
         u16(e + 44, 1)
 
         // Program header
-        u32(0xE0, 1)
+        u32(0xE0, 1L)
         u32(0xE4, seg0Off.toLong())
         u32(0xE8, seg0Vaddr)
         u32(0xEC, seg0Vaddr)
         u32(0xF0, seg0Size.toLong())
         u32(0xF4, seg0Size.toLong())
-        u32(0xF8, 5)
-        u32(0xFC, 0)
+        u32(0xF8, 5L)
+        u32(0xFC, 0L)
 
         // Module info
         val mi = headerLen + seg0Off + 0x100
@@ -216,8 +216,8 @@ class VitaminCleanerTest {
         u16(mi + 2, 0x101)
         "TestGame".toByteArray(Charsets.ISO_8859_1).copyInto(data, mi + 4)
         data[mi + 31] = 6
-        u32(mi + 44, 0)
-        u32(mi + 48, 0)
+        u32(mi + 44, 0L)
+        u32(mi + 48, 0L)
         u32(mi + 52, 0x11223344L)
         u32(mi + 0x44, moduleStart)
         u32(mi + 0x48, 0xFFFFFFFFL)

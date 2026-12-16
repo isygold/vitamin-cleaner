@@ -9,30 +9,52 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,19 +107,45 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppTheme(content: @Composable () -> Unit) {
-    val scheme = if (isSystemInDarkTheme()) {
-        darkColorScheme(
-            primary = Color(0xFF7FD7B2),
-            secondary = Color(0xFF9BD4BF),
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF176B4D),
-            secondary = Color(0xFF3B6B5A),
-        )
-    }
+    val scheme = if (isSystemInDarkTheme()) DarkScheme else LightScheme
     MaterialTheme(colorScheme = scheme, content = content)
 }
+
+private val LightScheme = lightColorScheme(
+    primary = Color(0xFF1B6B4C),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFA8F0CC),
+    onPrimaryContainer = Color(0xFF002114),
+    secondary = Color(0xFF4E6357),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD0E8DA),
+    onSecondaryContainer = Color(0xFF0B1F15),
+    background = Color(0xFFF6FBF7),
+    onBackground = Color(0xFF171D19),
+    surface = Color(0xFFF6FBF7),
+    onSurface = Color(0xFF171D19),
+    surfaceVariant = Color(0xFFDCE5DD),
+    onSurfaceVariant = Color(0xFF404943),
+    outlineVariant = Color(0xFFC0C9C1),
+)
+
+private val DarkScheme = darkColorScheme(
+    primary = Color(0xFF8CD5AE),
+    onPrimary = Color(0xFF003824),
+    primaryContainer = Color(0xFF005236),
+    onPrimaryContainer = Color(0xFFA8F0CC),
+    secondary = Color(0xFFB4CCBD),
+    onSecondary = Color(0xFF203529),
+    secondaryContainer = Color(0xFF364C40),
+    onSecondaryContainer = Color(0xFFD0E8DA),
+    background = Color(0xFF0F1511),
+    onBackground = Color(0xFFDFE4DE),
+    surface = Color(0xFF0F1511),
+    onSurface = Color(0xFFDFE4DE),
+    surfaceVariant = Color(0xFF404943),
+    onSurfaceVariant = Color(0xFFC0C9C1),
+    outlineVariant = Color(0xFF404943),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,108 +160,39 @@ private fun CleanerScreen(
     val busy = state.stage == CleanerViewModel.Stage.Working ||
         state.stage == CleanerViewModel.Stage.Saving
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Vitamin Cleaner") }) }) { padding ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text("Vitamin Cleaner") },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+        },
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Card {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        "Remove the Vitamin loader",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        "Repoints module_start at the game's real entry point, deletes " +
-                            "sce_module/steroid.suprx, and repacks the archive. The input " +
-                            "file is never modified.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
-            }
+            Spacer(Modifier.height(4.dp))
 
-            Card {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text("1. Choose a VPK", style = MaterialTheme.typography.titleMedium)
-                    val name = state.inputName
-                    if (name != null) {
-                        Text(
-                            name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        state.inputSize?.let {
-                            Text(
-                                formatBytes(it),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        Text(
-                            "No file selected.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onPick, enabled = !busy) {
-                            Text(if (state.inputUri == null) "Select VPK" else "Choose another")
-                        }
-                        Button(
-                            onClick = onClean,
-                            enabled = state.inputUri != null && !busy,
-                        ) {
-                            Text("Clean")
-                        }
-                    }
-                }
-            }
+            IntroCard()
+
+            SourceCard(
+                state = state,
+                busy = busy,
+                onPick = onPick,
+                onClean = onClean,
+            )
 
             if (busy) {
-                Card {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            if (state.stage == CleanerViewModel.Stage.Saving) {
-                                "Saving to Downloads"
-                            } else {
-                                "Cleaning"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        val total = state.total
-                        if (state.stage == CleanerViewModel.Stage.Working && total != null && total > 0) {
-                            LinearProgressIndicator(
-                                progress = {
-                                    (state.processed.toFloat() / total).coerceIn(0f, 1f)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                        Text(
-                            "${formatBytes(state.processed)} processed",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (state.stage == CleanerViewModel.Stage.Working) {
-                            TextButton(onClick = onCancel) { Text("Cancel") }
-                        }
-                    }
-                }
+                ProgressCard(state = state, onCancel = onCancel)
             }
 
             when (state.stage) {
@@ -227,12 +206,15 @@ private fun CleanerScreen(
                     )
                 }
 
-                CleanerViewModel.Stage.AlreadyClean -> InfoCard(
+                CleanerViewModel.Stage.AlreadyClean -> MessageCard(
+                    icon = Icons.Filled.CheckCircle,
                     title = "Already clean",
                     body = state.message ?: "No Vitamin loader found.",
+                    error = false,
                 )
 
-                CleanerViewModel.Stage.Error -> InfoCard(
+                CleanerViewModel.Stage.Error -> MessageCard(
+                    icon = Icons.Filled.Warning,
                     title = "Could not clean this file",
                     body = state.error ?: "Unknown error",
                     error = true,
@@ -241,12 +223,188 @@ private fun CleanerScreen(
                 else -> Unit
             }
 
+            Disclaimer()
+
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun IntroCard() {
+    Card(shape = MaterialTheme.shapes.large) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Build,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Remove the Vitamin loader",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "Repoints module_start at the real entry point, deletes " +
+                        "sce_module/steroid.suprx, and repacks the archive. Your input " +
+                        "file is never modified.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceCard(
+    state: CleanerViewModel.State,
+    busy: Boolean,
+    onPick: () -> Unit,
+    onClean: () -> Unit,
+) {
+    Card(shape = MaterialTheme.shapes.large) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "Source VPK",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            val name = state.inputName
+            if (name != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    state.inputSize?.let {
+                        Text(
+                            formatBytes(it),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    "Pick the VPK or zip you want to clean.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (state.inputUri == null) {
+                    FilledTonalButton(
+                        onClick = onPick,
+                        enabled = !busy,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Select VPK")
+                    }
+                } else {
+                    Button(
+                        onClick = onClean,
+                        enabled = !busy,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(Icons.Filled.Build, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Clean VPK")
+                    }
+                    TextButton(onClick = onPick, enabled = !busy) {
+                        Text("Change")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgressCard(
+    state: CleanerViewModel.State,
+    onCancel: () -> Unit,
+) {
+    val saving = state.stage == CleanerViewModel.Stage.Saving
+    Card(shape = MaterialTheme.shapes.large) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Text(
-                "Handles decrypted Vitamin dumps only. This is not a NoNpDrm dump: a " +
-                    "genuine NoNpDrm dump has to be re-dumped on a Vita with NoNpDrm/FAGDec.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (saving) "Saving to Downloads" else "Cleaning",
+                style = MaterialTheme.typography.titleMedium,
             )
+
+            val total = state.total
+            if (!saving && total != null && total > 0) {
+                LinearProgressIndicator(
+                    progress = { (state.processed.toFloat() / total).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    strokeCap = StrokeCap.Round,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    strokeCap = StrokeCap.Round,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${formatBytes(state.processed)} processed",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!saving) {
+                    TextButton(onClick = onCancel) {
+                        Icon(Icons.Filled.Close, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cancel")
+                    }
+                }
+            }
         }
     }
 }
@@ -259,94 +417,187 @@ private fun ResultCard(
     onShare: (Uri) -> Unit,
     onReset: () -> Unit,
 ) {
+    val container = MaterialTheme.colorScheme.primaryContainer
+    val content = MaterialTheme.colorScheme.onPrimaryContainer
+
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-        )
+        colors = CardDefaults.cardColors(containerColor = container),
+        shape = MaterialTheme.shapes.large,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                "Cleaned",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-            )
-            if (savedName != null) {
-                Text(
-                    "Saved to Downloads/$savedName",
-                    style = MaterialTheme.typography.bodyMedium,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(28.dp),
+                    tint = content,
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "Cleaned",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = content,
+                    )
+                    if (savedName != null) {
+                        Text(
+                            "Saved to Downloads/$savedName",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = content.copy(alpha = 0.8f),
+                        )
+                    }
+                }
             }
-            DetailRow("Module", result.moduleName)
-            DetailRow("module_start", "0x%08x".format(result.moduleStart))
-            DetailRow("Real entry", "0x%08x".format(result.entryAddress))
+
+            HorizontalDivider(color = content.copy(alpha = 0.15f))
+
+            DetailRow("Module", result.moduleName, content)
+            DetailRow("module_start", "0x%08x".format(result.moduleStart), content)
+            DetailRow("Real entry", "0x%08x".format(result.entryAddress), content)
             DetailRow(
                 "Imports",
                 if (result.importCount >= 0) result.importCount.toString() else "unavailable",
+                content,
             )
             DetailRow(
                 "Removed",
                 "${result.removedEntries} steroid " +
-                    if (result.removedEntries == 1) "entry" else "entries",
+                    (if (result.removedEntries == 1) "entry" else "entries"),
+                content,
             )
-            DetailRow("Files", result.fileCount.toString())
-            DetailRow("Size", formatBytes(result.size))
-            Text("SHA-256", style = MaterialTheme.typography.labelMedium)
-            Text(
-                result.sha256,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DetailRow("Files", result.fileCount.toString(), content)
+            DetailRow("Size", formatBytes(result.size), content)
+
+            HorizontalDivider(color = content.copy(alpha = 0.15f))
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "SHA-256",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = content.copy(alpha = 0.7f),
+                )
+                Text(
+                    result.sha256,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = content,
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Button(
                     onClick = { savedUri?.let(onShare) },
                     enabled = savedUri != null,
+                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                 ) {
+                    Icon(Icons.Filled.Share, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text("Share")
                 }
-                TextButton(onClick = onReset) { Text("Start over") }
+                TextButton(onClick = onReset) {
+                    Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Start over")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DetailRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth()) {
+private fun DetailRow(label: String, value: String, contentColor: Color) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             label,
             modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            color = contentColor.copy(alpha = 0.7f),
         )
         Text(
             value,
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
             textAlign = TextAlign.End,
         )
     }
 }
 
 @Composable
-private fun InfoCard(title: String, body: String, error: Boolean = false) {
+private fun MessageCard(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    error: Boolean,
+) {
+    val container = if (error) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val content = if (error) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (error) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.secondaryContainer
-            },
-        )
+        colors = CardDefaults.cardColors(containerColor = container),
+        shape = MaterialTheme.shapes.large,
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(body, style = MaterialTheme.typography.bodyMedium)
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = content,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = content)
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = content)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Disclaimer() {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Info,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Handles decrypted Vitamin dumps only. This is not a NoNpDrm dump: a " +
+                    "genuine NoNpDrm dump has to be re-dumped on a Vita with NoNpDrm/FAGDec.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

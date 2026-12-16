@@ -411,7 +411,8 @@ object VitaminCleaner {
             }
 
             val si = info ?: throw CleanerException("no eboot.bin found in archive")
-            if (stub == null) {
+            val foundStub = stub
+            if (foundStub == null) {
                 if (removed == 0) {
                     return Outcome.AlreadyClean(si.moduleName, si.moduleStart)
                 }
@@ -419,7 +420,7 @@ object VitaminCleaner {
                     "steroid.suprx is present but the Vitamin loader stub was not found"
                 )
             }
-            val entryAddr = stub.entryVaddr
+            val entryAddr = foundStub.entryVaddr
                 ?: throw CleanerException("Vitamin stub found, but the real entry point could not be located")
 
             val imports = try {
@@ -462,7 +463,7 @@ object VitaminCleaner {
                 file = temp,
                 moduleName = si.moduleName,
                 moduleStart = si.moduleStart,
-                stubAddress = stub.stubVaddr,
+                stubAddress = foundStub.stubVaddr,
                 entryAddress = entryAddr,
                 importCount = imports?.size ?: -1,
                 removedEntries = removed,

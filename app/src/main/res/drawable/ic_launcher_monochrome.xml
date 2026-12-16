@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed-icon variant: single-colour alpha mask of the launcher mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,38 H60 L70,48 V74 A6,6 0 0 1 64,80 H42 A6,6 0 0 1 36,74 V44 A6,6 0 0 1 42,38 Z" />
+
+    <group
+        android:pivotX="66"
+        android:pivotY="34"
+        android:rotation="-38">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M66,28 H62 A6,6 0 0 0 62,40 H66 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M66,28 H70 A6,6 0 0 1 70,40 H66 Z" />
+    </group>
+</vector>
