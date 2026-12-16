@@ -1,11 +1,13 @@
 package com.isygold.vitamincleaner
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -216,6 +218,307 @@ class VitaminCleanerTest {
             )
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun analyzesAndCleansOuterZipWithNestedVpkAndFtpFolder() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val outer = File(dir, "Unit13.zip")
+            writeZip(
+                outer,
+                listOf(
+                    "UN1T 13/PCSF00034_install.vpk" to
+                        buildInstallerArchive(buildSelf(0x200L)),
+                    "UN1T 13/PCSF00034_ftp/run/data.bin" to ByteArray(512) { 2 },
+                    "UN1T 13/PCSF00034_ftp/sce_module/steroid.suprx" to ByteArray(128),
+                    "UN1T 13/PCSF00034_ftp/sce_module/libfios3.suprx" to ByteArray(256) { 1 },
+                    "UN1T 13/PCSF00034.txt" to "meta".toByteArray(),
+                    "__MACOSX/UN1T 13/._PCSF00034.txt" to byteArrayOf(1),
+                ),
+            )
+
+            ZipArchive(outer).use { zf ->
+                val items = ReleaseArchive.listItems(zf)
+                val layout = ReleaseArchive.analyze(items.map { it.path })
+                assertFalse(layout.direct)
+                assertEquals("UN1T 13/PCSF00034_install.vpk", layout.nestedVpk)
+                assertEquals("UN1T 13/PCSF00034_ftp/", layout.ftpDirPrefix)
+                assertNull(layout.ftpZip)
+
+                val nestedItem = items.first { it.path == layout.nestedVpk }
+                val nestedFile = File(dir, "nested.vpk")
+                zf.open(nestedItem.entry).use { ins ->
+                    nestedFile.outputStream().use { out -> ins.copyTo(out) }
+                }
+                val companion = ReleaseArchive
+                    .entriesUnder(items, layout.ftpDirPrefix!!)
+                    .map { (item, rel) ->
+                        CompanionFile(
+                            rel,
+                            item.entry.uncompressedSize,
+                            open = { zf.open(item.entry) },
+                        )
+                    }
+                assertEquals(
+                    setOf("run/data.bin", "sce_module/steroid.suprx", "sce_module/libfios3.suprx"),
+                    companion.map { it.path }.toSet(),
+                )
+
+                val outcome = VitaminCleaner.clean(
+                    input = nestedFile.inputStream(),
+                    workDir = dir,
+                    onProgress = {},
+                    isCancelled = { false },
+                    companion = companion,
+                )
+                assertTrue(outcome is VitaminCleaner.Outcome.Cleaned)
+                val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+                assertEquals(1, result.removedEntries)
+                assertEquals(2, result.mergedFiles)
+                assertEquals(5, result.fileCount)
+
+                ZipFile(result.file).use { out ->
+                    val names = HashSet<String>()
+                    val en = out.entries()
+                    while (en.hasMoreElements()) names.add(en.nextElement().name)
+                    assertTrue("run/data.bin" in names)
+                    assertTrue("sce_module/libfios3.suprx" in names)
+                    assertFalse(names.any { it.contains("steroid") })
+                    assertFalse("UN1T 13/PCSF00034.txt" in names)
+                    assertEquals(5, names.size)
+                    val eboot = out.getInputStream(out.getEntry("eboot.bin")!!).use { it.readBytes() }
+                    val info = SelfInfo(eboot, "eboot.bin")
+                    assertEquals(entryModuleStart, info.moduleStart)
+                    assertNull(info.findVitaminStub())
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun detectsFtpZipSiblingAndStripsItsRootFolder() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val companionZip = File(dir, "PCSF00034_ftp.zip")
+            writeZip(
+                companionZip,
+                listOf(
+                    "PCSF00034_ftp/run/data.bin" to ByteArray(64) { 2 },
+                    "PCSF00034_ftp/sce_module/steroid.suprx" to ByteArray(32),
+                ),
+            )
+            ZipArchive(companionZip).use { cz ->
+                val pairs = ReleaseArchive.companionEntries(cz)
+                assertEquals(
+                    setOf("run/data.bin", "sce_module/steroid.suprx"),
+                    pairs.map { it.second }.toSet(),
+                )
+            }
+
+            val layout = ReleaseArchive.analyze(
+                listOf(
+                    "PCSF00034_install.vpk",
+                    "PCSF00034_ftp.zip",
+                    "PCSF00034.txt",
+                )
+            )
+            assertFalse(layout.direct)
+            assertEquals("PCSF00034_install.vpk", layout.nestedVpk)
+            assertEquals("PCSF00034_ftp.zip", layout.ftpZip)
+            assertNull(layout.ftpDirPrefix)
+
+            assertEquals(
+                "PCSF00034_ftp/",
+                ReleaseArchive.commonRootToStrip(
+                    listOf("PCSF00034_ftp/run/a", "PCSF00034_ftp/sce_module/b")
+                ),
+            )
+            assertEquals(
+                "",
+                ReleaseArchive.commonRootToStrip(listOf("run/a", "sce_module/b")),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun detectsLooseSiblingGameDataAndRejectsWholeReleaseAsCompanionZip() {
+        val layout = ReleaseArchive.analyze(
+            listOf(
+                "Game.vpk",
+                "sce_module/libfios3.suprx",
+                "run/data.bin",
+                "readme.txt",
+            )
+        )
+        assertFalse(layout.direct)
+        assertEquals("Game.vpk", layout.nestedVpk)
+        assertEquals("", layout.looseDirPrefix)
+        assertNull(layout.ftpDirPrefix)
+
+        val direct = ReleaseArchive.analyze(listOf("sce_sys/param.sfo", "eboot.bin"))
+        assertTrue(direct.direct)
+
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val whole = File(dir, "Unit13.zip")
+            writeZip(whole, listOf("PCSF00034_install.vpk" to ByteArray(16)))
+            ZipArchive(whole).use { zf ->
+                var threw = false
+                try {
+                    ReleaseArchive.companionEntries(zf)
+                } catch (e: CleanerException) {
+                    threw = true
+                }
+                assertTrue(threw)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun decryptsExternalEncryptedFixtures() {
+        val fixtures = listOf(
+            "encrypted-zipcrypto.zip",
+            "encrypted-aes128-store.zip",
+            "encrypted-aes192.zip",
+            "encrypted-aes256.zip",
+        )
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            for (name in fixtures) {
+                val file = copyResource(name, dir)
+                ZipArchive(file, null, "the fixture").use { z ->
+                    assertTrue(name, z.hasEncryptedEntries)
+                    expectThrows<ZipPasswordRequiredException>(name) { z.validatePassword() }
+                }
+                ZipArchive(file, "wrong", "the fixture").use { z ->
+                    expectThrows<ZipWrongPasswordException>(name) { z.validatePassword() }
+                }
+                ZipArchive(file, "secret", "the fixture").use { z ->
+                    z.validatePassword()
+                    val items = ReleaseArchive.listItems(z)
+                    val layout = ReleaseArchive.analyze(items.map { it.path })
+                    assertEquals(name, "Release/PCSF00034_install.vpk", layout.nestedVpk)
+                    assertEquals(name, "Release/PCSF00034_ftp/", layout.ftpDirPrefix)
+
+                    val meta = items.first { it.path == "Release/PCSF00034.txt" }
+                    val metaText = z.open(meta.entry).use { it.readBytes().toString(Charsets.UTF_8) }
+                    assertEquals(name, "meta\n", metaText)
+
+                    val data = items
+                        .first { it.path == "Release/PCSF00034_ftp/run/data.bin" }
+                    val bytes = z.open(data.entry).use { it.readBytes() }
+                    assertEquals(name, 512L, bytes.size.toLong())
+                    for (i in bytes.indices) {
+                        val expected = ((i * 7 + 3) % 256).toByte().toLong()
+                        assertEquals(name, expected, bytes[i].toLong())
+                    }
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cleansEncryptedOuterZipForZipCryptoAndAes256() {
+        val fixtures = listOf("encrypted-zipcrypto.zip", "encrypted-aes256.zip")
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            for (name in fixtures) {
+                val file = copyResource(name, dir)
+                ZipArchive(file, "secret", "the fixture").use { z ->
+                    z.validatePassword()
+                    val items = ReleaseArchive.listItems(z)
+                    val layout = ReleaseArchive.analyze(items.map { it.path })
+                    val nestedItem = items.first { it.path == layout.nestedVpk }
+                    val nestedFile = File(dir, "nested-$name.vpk")
+                    z.open(nestedItem.entry).use { ins ->
+                        nestedFile.outputStream().use { out -> ins.copyTo(out) }
+                    }
+                    val companion = ReleaseArchive
+                        .entriesUnder(items, layout.ftpDirPrefix!!)
+                        .map { (item, rel) ->
+                            CompanionFile(
+                                path = rel,
+                                size = item.entry.uncompressedSize,
+                                open = { z.open(item.entry) },
+                            )
+                        }
+                    val work = File(dir, "work-$name").apply { mkdirs() }
+                    val outcome = VitaminCleaner.clean(
+                        input = nestedFile.inputStream(),
+                        workDir = work,
+                        onProgress = {},
+                        isCancelled = { false },
+                        companion = companion,
+                    )
+                    assertTrue(name, outcome is VitaminCleaner.Outcome.Cleaned)
+                    val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+                    assertEquals(name, 1, result.removedEntries)
+                    assertEquals(name, 2, result.mergedFiles)
+                    assertEquals(name, 5, result.fileCount)
+                    ZipFile(result.file).use { out ->
+                        val names = HashSet<String>()
+                        val en = out.entries()
+                        while (en.hasMoreElements()) names.add(en.nextElement().name)
+                        assertTrue(name, "run/data.bin" in names)
+                        assertTrue(name, "sce_module/libfios3.suprx" in names)
+                        assertFalse(name, names.any { it.contains("steroid") })
+                        assertEquals(name, 5, names.size)
+                        val eboot = out.getInputStream(out.getEntry("eboot.bin")!!)
+                            .use { it.readBytes() }
+                        val info = SelfInfo(eboot, "eboot.bin")
+                        assertEquals(name, entryModuleStart, info.moduleStart)
+                        assertNull(name, info.findVitaminStub())
+                    }
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun copyResource(name: String, dir: File): File {
+        val out = File(dir, name)
+        val ins = javaClass.getResourceAsStream("/$name")
+            ?: throw AssertionError("missing test resource $name")
+        ins.use { input ->
+            out.outputStream().use { output -> input.copyTo(output) }
+        }
+        return out
+    }
+
+    private inline fun <reified T : Throwable> expectThrows(
+        message: String,
+        block: () -> Unit,
+    ): T {
+        try {
+            block()
+        } catch (e: Throwable) {
+            if (e is T) return e
+            throw AssertionError(
+                "$message: expected ${T::class.simpleName}, got ${e.javaClass.simpleName}",
+                e,
+            )
+        }
+        throw AssertionError("$message: expected ${T::class.simpleName}")
+    }
+
+    private fun writeZip(file: File, entries: List<Pair<String, ByteArray>>) {
+        ZipOutputStream(file.outputStream()).use { zos ->
+            for ((name, bytes) in entries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
         }
     }
 

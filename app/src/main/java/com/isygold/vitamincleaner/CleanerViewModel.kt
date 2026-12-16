@@ -18,11 +18,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
-    enum class Stage { Idle, Working, Saving, Done, AlreadyClean, NeedsFolder, Error }
+    enum class Stage { Idle, Working, Saving, Done, AlreadyClean, NeedsFolder, NeedsPassword, Error }
 
     data class State(
         val inputUri: Uri? = null,
@@ -30,6 +35,7 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         val inputSize: Long? = null,
         val companionUri: Uri? = null,
         val companionName: String? = null,
+        val companionIsZip: Boolean = false,
         val stage: Stage = Stage.Idle,
         val processed: Long = 0L,
         val total: Long? = null,
@@ -38,7 +44,22 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         val savedName: String? = null,
         val message: String? = null,
         val error: String? = null,
+        val passwordError: String? = null,
     )
+
+    private class Prepared(
+        val vpkFile: File,
+        val vpkDisplayName: String,
+        val companion: List<CompanionFile>,
+        val copiedBytes: Long,
+        private val closeables: List<Closeable>,
+        private val tempFiles: List<File>,
+    ) {
+        fun release() {
+            for (c in closeables) runCatching { c.close() }
+            for (f in tempFiles) runCatching { f.delete() }
+        }
+    }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
@@ -48,9 +69,11 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var job: Job? = null
     private var lastPublish = 0L
+    private var password: String? = null
 
     fun setInput(uri: Uri) {
         if (job?.isActive == true) return
+        password = null
         val resolver = getApplication<Application>().contentResolver
         var name: String? = null
         var size: Long? = null
@@ -77,15 +100,31 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    fun setCompanionFolder(uri: Uri) {
+    fun submitPassword(entered: String) {
+        if (job?.isActive == true) return
+        if (_state.value.inputUri == null) return
+        password = entered
+        clean()
+    }
+
+    fun setCompanionFolder(uri: Uri) = setCompanion(uri, isZip = false)
+
+    fun setCompanionZip(uri: Uri) = setCompanion(uri, isZip = true)
+
+    private fun setCompanion(uri: Uri, isZip: Boolean) {
         if (job?.isActive == true) return
         val current = _state.value
         if (current.inputUri == null) return
-        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-        val name = id?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
-            ?: "Selected folder"
+        val resolver = getApplication<Application>().contentResolver
+        val name = if (isZip) {
+            displayName(resolver, uri) ?: uri.lastPathSegment ?: "data.zip"
+        } else {
+            val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+            id?.substringAfterLast(':')?.takeIf { it.isNotBlank() } ?: "Selected folder"
+        }
         _state.value = current.copy(
             companionUri = uri,
+            companionIsZip = isZip,
             companionName = name,
             stage = Stage.Idle,
             message = null,
@@ -98,6 +137,7 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = _state.value
         val uri = snapshot.inputUri ?: return
         if (job?.isActive == true) return
+        val selectedPassword = password
 
         cancelRequested = false
         lastPublish = 0L
@@ -112,48 +152,64 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                 savedName = null,
                 message = null,
                 error = null,
+                passwordError = null,
             )
 
             val app = getApplication<Application>()
             val resolver = app.contentResolver
             val workDir = File(app.cacheDir, "clean").apply { mkdirs() }
-
+            var prepared: Prepared? = null
             try {
-                val companion = snapshot.companionUri?.let { treeUri ->
-                    withContext(Dispatchers.IO) {
-                        val files = listTree(resolver, treeUri)
-                        val extra = files.sumOf { if (it.size > 0) it.size else 0L }
-                        val base = snapshot.inputSize
-                        if (base != null) {
-                            _state.value = _state.value.copy(total = base * 2 + extra)
-                        }
-                        files
-                    }
-                } ?: emptyList()
+                val prep = withContext(Dispatchers.IO) {
+                    prepareRelease(
+                        resolver = resolver,
+                        inputUri = uri,
+                        inputName = snapshot.inputName,
+                        companionUri = snapshot.companionUri,
+                        companionIsZip = snapshot.companionIsZip,
+                        password = selectedPassword,
+                        workDir = workDir,
+                        onProgress = { done -> publishProgress(done) },
+                        isCancelled = { cancelRequested },
+                    )
+                }
+                prepared = prep
+
+                val companionBytes = prep.companion.sumOf { if (it.size > 0) it.size else 0L }
+                val vpkBytes = prep.vpkFile.length()
+                val base = prep.copiedBytes
+                val passes = if (prep.companion.isEmpty()) 1L else 2L
+                _state.value = _state.value.copy(
+                    total = base + vpkBytes * passes + companionBytes,
+                )
 
                 val outcome = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)?.use { ins ->
+                    prep.vpkFile.inputStream().buffered(1 shl 20).use { ins ->
                         VitaminCleaner.clean(
                             input = ins,
                             workDir = workDir,
-                            onProgress = { done -> publishProgress(done) },
+                            onProgress = { done -> publishProgress(base + done) },
                             isCancelled = { cancelRequested },
-                            companion = companion,
+                            companion = prep.companion,
                         )
-                    } ?: throw CleanerException("could not open the selected file")
+                    }
                 }
+
+                // Prepared inputs are no longer needed once cleaning finishes.
+                prep.release()
+                prepared = null
 
                 when (outcome) {
                     is VitaminCleaner.Outcome.NeedsDataFolder -> {
-                        val fname = snapshot.inputName ?: "This VPK"
+                        val fname = prep.vpkDisplayName
                         _state.value = _state.value.copy(
                             stage = Stage.NeedsFolder,
                             processed = 0,
                             total = null,
                             message = "$fname is an installer-only VPK: it contains eboot.bin " +
                                 "and sce_sys, with the Vitamin loader stub, but no game data " +
-                                "or steroid.suprx. Select the companion folder next to it " +
-                                "(usually <title-id>_ftp).",
+                                "or steroid.suprx. Select the companion folder or its zip next " +
+                                "to it (usually <title-id>_ftp or <title-id>_ftp.zip).",
                         )
                     }
 
@@ -170,11 +226,14 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                             stage = Stage.Saving,
                             result = outcome.result,
                         )
-                        val name = outputName(snapshot.inputName)
-                        val saved = withContext(Dispatchers.IO) {
-                            saveToDownloads(resolver, outcome.result.file, name)
+                        val name = outputName(prep.vpkDisplayName)
+                        val saved = try {
+                            withContext(Dispatchers.IO) {
+                                saveToDownloads(resolver, outcome.result.file, name)
+                            }
+                        } finally {
+                            outcome.result.file.delete()
                         }
-                        outcome.result.file.delete()
                         _state.value = _state.value.copy(
                             stage = Stage.Done,
                             savedUri = saved,
@@ -183,6 +242,27 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }
+            } catch (e: ZipPasswordRequiredException) {
+                _state.value = _state.value.copy(
+                    stage = Stage.NeedsPassword,
+                    processed = 0,
+                    total = null,
+                    message = sentence(e.label) +
+                        " is password protected. Enter its password to continue.",
+                    passwordError = null,
+                    error = null,
+                )
+            } catch (e: ZipWrongPasswordException) {
+                _state.value = _state.value.copy(
+                    stage = Stage.NeedsPassword,
+                    processed = 0,
+                    total = null,
+                    message = sentence(e.label) +
+                        " is password protected. Enter its password to continue.",
+                    passwordError = sentence(e.message ?: "Incorrect password") +
+                        ". Check it and try again.",
+                    error = null,
+                )
             } catch (e: CancelledException) {
                 _state.value = _state.value.copy(
                     stage = Stage.Idle,
@@ -194,6 +274,8 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                     stage = Stage.Error,
                     error = e.message ?: e.javaClass.simpleName,
                 )
+            } finally {
+                prepared?.release()
             }
         }
     }
@@ -204,7 +286,221 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reset() {
         if (job?.isActive == true) return
+        password = null
         _state.value = State()
+    }
+
+    private fun sentence(text: String): String =
+        if (text.isEmpty()) text else text.substring(0, 1).uppercase() + text.substring(1)
+
+    private fun prepareRelease(
+        resolver: ContentResolver,
+        inputUri: Uri,
+        inputName: String?,
+        companionUri: Uri?,
+        companionIsZip: Boolean,
+        password: String?,
+        workDir: File,
+        onProgress: (Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ): Prepared {
+        val closeables = ArrayList<Closeable>()
+        val tempFiles = ArrayList<File>()
+        try {
+            // Copy the selected document locally so nested archives can be
+            // inspected with random access.
+            val source = File.createTempFile("input-", ".zip", workDir)
+            tempFiles.add(source)
+            var copied = 0L
+            resolver.openInputStream(inputUri)?.use { ins ->
+                source.outputStream().buffered(1 shl 16).use { out ->
+                    copied = copyStream(ins, out, isCancelled) { done -> onProgress(done) }
+                }
+            } ?: throw CleanerException("could not open the selected file")
+            onProgress(copied)
+
+            val archive = ZipArchive(source, password, "the selected file")
+            closeables.add(archive)
+            archive.validatePassword()
+            val items = ReleaseArchive.listItems(archive)
+            val layout = ReleaseArchive.analyze(items.map { it.path })
+
+            val vpkFile: File
+            val vpkDisplayName: String
+            var companion: List<CompanionFile> = emptyList()
+
+            if (layout.direct) {
+                if (archive.hasEncryptedEntries) {
+                    val plain = File.createTempFile("decrypted-", ".vpk", workDir)
+                    tempFiles.add(plain)
+                    repackDecrypted(archive, plain, isCancelled)
+                    vpkFile = plain
+                } else {
+                    vpkFile = source
+                }
+                vpkDisplayName = inputName ?: "game.vpk"
+            } else {
+                val nestedPath = layout.nestedVpk
+                    ?: throw CleanerException("no eboot.bin or VPK found in the selected archive")
+                val nestedItem = items.first { it.path == nestedPath }
+                val nestedFile = File.createTempFile("nested-", ".vpk", workDir)
+                tempFiles.add(nestedFile)
+                archive.open(nestedItem.entry).use { ins ->
+                    nestedFile.outputStream().buffered(1 shl 16).use { out ->
+                        copyStream(ins, out, isCancelled)
+                    }
+                }
+                vpkFile = nestedFile
+                vpkDisplayName = nestedItem.path.substringAfterLast('/')
+
+                val ftpZipPath = layout.ftpZip
+                val ftpDirPrefix = layout.ftpDirPrefix
+                val looseDirPrefix = layout.looseDirPrefix
+                companion = when {
+                    ftpZipPath != null -> {
+                        val zipItem = items.first { it.path == ftpZipPath }
+                        val companionZip = File.createTempFile("companion-", ".zip", workDir)
+                        tempFiles.add(companionZip)
+                        archive.open(zipItem.entry).use { ins ->
+                            companionZip.outputStream().buffered(1 shl 16).use { out ->
+                                copyStream(ins, out, isCancelled)
+                            }
+                        }
+                        val cz = ZipArchive(
+                            companionZip,
+                            password,
+                            "the embedded data zip",
+                        )
+                        closeables.add(cz)
+                        cz.validatePassword()
+                        companionsFromZip(cz)
+                    }
+
+                    ftpDirPrefix != null -> {
+                        val pairs = ReleaseArchive.entriesUnder(items, ftpDirPrefix)
+                        companionsFromItems(archive, pairs)
+                    }
+
+                    looseDirPrefix != null -> {
+                        val pairs = ReleaseArchive.entriesUnder(items, looseDirPrefix)
+                            .filter { (_, rel) ->
+                                rel.startsWith("sce_module/") ||
+                                    rel.startsWith("run/") ||
+                                    rel.startsWith("sce_sys/")
+                            }
+                        companionsFromItems(archive, pairs)
+                    }
+
+                    else -> emptyList()
+                }
+            }
+
+            if (companion.isEmpty() && companionUri != null) {
+                companion = if (companionIsZip) {
+                    val czFile = File.createTempFile("user-companion-", ".zip", workDir)
+                    tempFiles.add(czFile)
+                    resolver.openInputStream(companionUri)?.use { ins ->
+                        czFile.outputStream().buffered(1 shl 16).use { out ->
+                            copyStream(ins, out, isCancelled)
+                        }
+                    } ?: throw CleanerException("could not open the selected zip")
+                    val cz = ZipArchive(czFile, password, "the selected data zip")
+                    closeables.add(cz)
+                    cz.validatePassword()
+                    companionsFromZip(cz)
+                } else {
+                    val files = listTree(resolver, companionUri)
+                    if (files.isEmpty()) {
+                        throw CleanerException("the selected folder is empty")
+                    }
+                    files
+                }
+            }
+
+            return Prepared(
+                vpkFile = vpkFile,
+                vpkDisplayName = vpkDisplayName,
+                companion = companion,
+                copiedBytes = copied,
+                closeables = closeables,
+                tempFiles = tempFiles,
+            )
+        } catch (e: Exception) {
+            for (c in closeables) runCatching { c.close() }
+            for (f in tempFiles) runCatching { f.delete() }
+            throw e
+        }
+    }
+
+    private fun companionsFromItems(
+        zip: ZipArchive,
+        pairs: List<Pair<ReleaseArchive.Item, String>>,
+    ): List<CompanionFile> = pairs.map { (item, rel) ->
+        val entry = item.entry
+        CompanionFile(
+            path = rel,
+            size = entry.uncompressedSize,
+            open = { zip.open(entry) },
+        )
+    }
+
+    private fun companionsFromZip(cz: ZipArchive): List<CompanionFile> =
+        companionsFromItems(cz, ReleaseArchive.companionEntries(cz))
+
+    private fun repackDecrypted(
+        archive: ZipArchive,
+        outFile: File,
+        isCancelled: () -> Boolean,
+    ) {
+        ZipOutputStream(outFile.outputStream().buffered(1 shl 16)).use { zos ->
+            for (entry in archive.entries) {
+                if (entry.isDirectory) continue
+                if (isCancelled()) throw CancelledException()
+                zos.putNextEntry(ZipEntry(entry.name))
+                archive.open(entry).use { ins ->
+                    copyStream(ins, zos, isCancelled)
+                }
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private fun copyStream(
+        ins: InputStream,
+        out: OutputStream,
+        isCancelled: () -> Boolean,
+        onProgress: ((Long) -> Unit)? = null,
+    ): Long {
+        val buf = ByteArray(256 * 1024)
+        var copied = 0L
+        while (true) {
+            if (isCancelled()) throw CancelledException()
+            val n = ins.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            copied += n
+            onProgress?.invoke(copied)
+        }
+        return copied
+    }
+
+    private fun displayName(resolver: ContentResolver, uri: Uri): String? {
+        var name: String? = null
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                }
+            }
+        }
+        return name
     }
 
     private fun publishProgress(done: Long) {

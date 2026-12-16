@@ -40,6 +40,34 @@ Some Vitamin releases ship in two halves: `TITLEID_install.vpk` holds only
 - If the selected folder adds no game data, the app refuses and lets you pick
   a different folder.
 
+## Zip-wrapped releases
+
+You can also select a zip that contains the VPK instead of the bare VPK:
+
+- A zip holding `TITLEID_install.vpk` + `TITLEID_ftp/...` is unwrapped and
+  merged automatically in one step.
+- A zip holding the VPK + a sibling `TITLEID_ftp.zip` (or loose
+  `sce_module/`, `run/`, `sce_sys/` next to the VPK) is handled the same way.
+- A zip holding just a full VPK is unwrapped and cleaned.
+- Wrapper folders (e.g. `UN1T 13/`), `__MACOSX/`, `.DS_Store` and `Thumbs.db`
+  are ignored. Output is named after the inner VPK.
+- When prompted for the companion of a loose installer-only VPK, you can pick
+  either the folder or its zip (`TITLEID_ftp.zip`). A zip that looks like a
+  whole release (contains a VPK or `eboot.bin`) is refused as a companion.
+
+## Password-protected zips
+
+Encrypted release zips are supported too:
+
+- Both ZipCrypto (traditional zip password) and WinZip AES-128/192/256 are
+  decrypted in-app; no external tool is needed.
+- When the selected file, embedded data zip, or chosen companion zip is
+  encrypted, the app opens a password prompt card instead of failing.
+- The password field has a show/hide visibility icon. A wrong password shows
+  an inline error and keeps the prompt open so it can be retried.
+- After unlocking, encrypted zips go through the same unwrap/merge/clean
+  pipeline as ordinary zips.
+
 ## Detection is pattern based, not game specific
 
 No offsets are hardcoded. The app refuses instead of guessing when:

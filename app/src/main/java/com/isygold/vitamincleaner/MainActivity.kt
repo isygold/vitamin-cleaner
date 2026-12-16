@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
@@ -38,8 +41,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,14 +54,23 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -91,6 +105,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val pickCompanionZip =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                vm.setCompanionZip(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -100,7 +127,9 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     onPick = { pickFile.launch(arrayOf("*/*")) },
                     onPickFolder = { pickFolder.launch(null) },
+                    onPickCompanionZip = { pickCompanionZip.launch(arrayOf("*/*")) },
                     onClean = vm::clean,
+                    onPasswordUnlock = vm::submitPassword,
                     onCancel = vm::cancel,
                     onReset = vm::reset,
                     onShare = ::share,
@@ -167,13 +196,19 @@ private fun CleanerScreen(
     state: CleanerViewModel.State,
     onPick: () -> Unit,
     onPickFolder: () -> Unit,
+    onPickCompanionZip: () -> Unit,
     onClean: () -> Unit,
+    onPasswordUnlock: (String) -> Unit,
     onCancel: () -> Unit,
     onReset: () -> Unit,
     onShare: (Uri) -> Unit,
 ) {
     val busy = state.stage == CleanerViewModel.Stage.Working ||
         state.stage == CleanerViewModel.Stage.Saving
+    var password by remember { mutableStateOf("") }
+    LaunchedEffect(state.inputUri) {
+        password = ""
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -231,7 +266,16 @@ private fun CleanerScreen(
                 CleanerViewModel.Stage.NeedsFolder -> NeedsFolderCard(
                     state = state,
                     onPickFolder = onPickFolder,
+                    onPickZip = onPickCompanionZip,
                     onPickOther = onPick,
+                )
+
+                CleanerViewModel.Stage.NeedsPassword -> PasswordCard(
+                    state = state,
+                    password = password,
+                    onPasswordChange = { password = it },
+                    onUnlock = { onPasswordUnlock(password) },
+                    onReset = onReset,
                 )
 
                 CleanerViewModel.Stage.Error -> MessageCard(
@@ -246,7 +290,10 @@ private fun CleanerScreen(
                         ) {
                             if (state.companionUri != null) {
                                 TextButton(onClick = onPickFolder) {
-                                    Text("Select data folder")
+                                    Text("Select folder")
+                                }
+                                TextButton(onClick = onPickCompanionZip) {
+                                    Text("Select zip")
                                 }
                             }
                             TextButton(onClick = onReset) {
@@ -295,8 +342,9 @@ private fun IntroCard() {
                 Text(
                     "Repoints module_start at the real entry point, deletes " +
                         "sce_module/steroid.suprx, and repacks the archive. Installer-only " +
-                        "VPKs are merged with their companion _ftp folder. Your input " +
-                        "file is never modified.",
+                        "VPKs are merged with their _ftp folder or zip, zip-wrapped " +
+                        "releases are unwrapped automatically, and password-protected zips " +
+                        "are unlocked with the password you enter. Your input file is never modified.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -350,7 +398,7 @@ private fun SourceCard(
                     }
                     state.companionName?.let {
                         Text(
-                            "Data folder: $it",
+                            (if (state.companionIsZip) "Data zip: " else "Data folder: ") + it,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -633,9 +681,119 @@ private fun MessageCard(
 }
 
 @Composable
+private fun PasswordCard(
+    state: CleanerViewModel.State,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    onUnlock: () -> Unit,
+    onReset: () -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    val content = MaterialTheme.colorScheme.onSurfaceVariant
+    val passwordError = state.passwordError
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    "Password protected zip",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            Text(
+                state.message
+                    ?: "This zip is password protected. Enter its password to continue.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = content,
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Password") },
+                singleLine = true,
+                isError = passwordError != null,
+                visualTransformation = if (visible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { visible = !visible }) {
+                        Icon(
+                            painter = painterResource(
+                                if (visible) {
+                                    R.drawable.ic_visibility_off
+                                } else {
+                                    R.drawable.ic_visibility
+                                }
+                            ),
+                            contentDescription = if (visible) {
+                                "Hide password"
+                            } else {
+                                "Show password"
+                            },
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (password.isNotEmpty()) onUnlock() },
+                ),
+            )
+            if (passwordError != null) {
+                Text(
+                    passwordError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onUnlock,
+                    enabled = password.isNotEmpty(),
+                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                ) {
+                    Icon(Icons.Filled.Lock, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Unlock")
+                }
+                TextButton(onClick = onReset) {
+                    Text("Start over")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NeedsFolderCard(
     state: CleanerViewModel.State,
     onPickFolder: () -> Unit,
+    onPickZip: () -> Unit,
     onPickOther: () -> Unit,
 ) {
     val content = MaterialTheme.colorScheme.onSecondaryContainer
@@ -668,7 +826,7 @@ private fun NeedsFolderCard(
             }
             Text(
                 state.message
-                    ?: "This VPK only contains eboot.bin and sce_sys. Select the companion folder to merge the game data.",
+                    ?: "This VPK only contains eboot.bin and sce_sys. Select the companion folder or zip to merge the game data.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = content,
             )
@@ -682,11 +840,19 @@ private fun NeedsFolderCard(
                 ) {
                     Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Select data folder")
+                    Text("Select folder")
                 }
-                TextButton(onClick = onPickOther) {
-                    Text("Pick another VPK")
+                FilledTonalButton(
+                    onClick = onPickZip,
+                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                ) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Select zip")
                 }
+            }
+            TextButton(onClick = onPickOther) {
+                Text("Pick another VPK")
             }
         }
     }
