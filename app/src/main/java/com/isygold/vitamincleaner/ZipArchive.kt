@@ -216,7 +216,7 @@ class ZipArchive(
         if (entry.compressedSize < saltLen + 2 + AES_AUTH_LEN) {
             throw CleanerException("$label has a truncated encrypted entry")
         }
-        val headStream = BoundedFileStream(file, entry.dataOffset, saltLen + 2)
+        val headStream = BoundedFileStream(file, entry.dataOffset, (saltLen + 2).toLong())
         val head: ByteArray
         try {
             head = ByteArray(saltLen + 2)
