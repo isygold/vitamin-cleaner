@@ -8,7 +8,7 @@
 
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M42,38 H60 L70,48 V74 A6,6 0 0 1 64,80 H42 A6,6 0 0 1 36,74 V44 A6,6 0 0 1 42,38 Z" />
+        android:pathData="M42,38 H58 L72,52 V74 A6,6 0 0 1 66,80 H42 A6,6 0 0 1 36,74 V44 A6,6 0 0 1 42,38 Z" />
 
     <group
         android:pivotX="66"

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Hand-drawn launcher mark: a game package (file with a folded corner) with a
-  Vitamin capsule lifting away from it. The capsule is the thing being
-  removed; the file is what stays. Drawn on the 108x108 adaptive grid and kept
-  inside the 66dp safe circle.
+  Vitamin capsule lifting away from it. The capsule is what gets removed; the
+  package is what stays. Drawn on the 108x108 adaptive grid and kept inside
+  the 66dp safe circle.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
@@ -14,16 +14,16 @@
     <!-- package body -->
     <path
         android:fillColor="#F2FAF6"
-        android:pathData="M42,38 H60 L70,48 V74 A6,6 0 0 1 64,80 H42 A6,6 0 0 1 36,74 V44 A6,6 0 0 1 42,38 Z" />
+        android:pathData="M42,38 H58 L72,52 V74 A6,6 0 0 1 66,80 H42 A6,6 0 0 1 36,74 V44 A6,6 0 0 1 42,38 Z" />
 
     <!-- folded corner -->
     <path
         android:fillColor="#B9E6D4"
-        android:pathData="M60,38 V48 H70 Z" />
+        android:pathData="M58,38 V52 H72 Z" />
 
     <!-- content lines -->
     <path
-        android:pathData="M44,58 H62 M44,64 H58 M44,70 H62"
+        android:pathData="M44,60 H62 M44,66 H58 M44,72 H62"
         android:strokeColor="#9CC9B3"
         android:strokeWidth="2.4"
         android:strokeLineCap="round" />
@@ -33,6 +33,14 @@
         android:pivotX="66"
         android:pivotY="34"
         android:rotation="-38">
+
+        <!-- background-coloured halo keeps the capsule separate from the file -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M62,28 H70 A6,6 0 0 1 70,40 H62 A6,6 0 0 1 62,28 Z"
+            android:strokeColor="#0F3B2E"
+            android:strokeWidth="3.4" />
+
         <path
             android:fillColor="#F6B93B"
             android:pathData="M66,28 H62 A6,6 0 0 0 62,40 H66 Z" />
@@ -40,11 +48,4 @@
             android:fillColor="#9FE3C6"
             android:pathData="M66,28 H70 A6,6 0 0 1 70,40 H66 Z" />
     </group>
-
-    <!-- motion trail -->
-    <path
-        android:pathData="M56,43 L52,40 M59,47 L56,44"
-        android:strokeColor="#F6B93B"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round" />
 </vector>
