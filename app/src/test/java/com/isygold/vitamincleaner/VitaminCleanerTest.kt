@@ -224,10 +224,10 @@ class VitaminCleanerTest {
 
         // Vitamin stub: load string, load entry, tail-call
         val stub = headerLen + seg0Off + 0x200
-        u16(stub, 0x487F) // ldr r0, [pc, #508] -> 0x81000400
-        u16(stub + 2, 0x4C01) // ldr r4, [pc, #4] -> 0x81000208
+        u16(stub, 0x4801) // ldr r0, [pc, #4] -> 0x81000208, string pointer
+        u16(stub + 2, 0x4C02) // ldr r4, [pc, #8] -> 0x8100020C, entry pointer
         u16(stub + 4, 0x4720) // bx r4
-        u32(stub + 8, 0x81000400L) // string pointer
+        u32(stub + 8, 0x81000400L) // pointer to "app0:sce_module/steroid.suprx"
         u32(stub + 12, entryVaddr) // real entry, Thumb
 
         // Real entry code
