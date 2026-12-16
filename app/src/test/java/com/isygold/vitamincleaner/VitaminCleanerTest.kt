@@ -113,6 +113,136 @@ class VitaminCleanerTest {
         }
     }
 
+    @Test
+    fun cleansFullVpkMissingSteroidWithoutAskingForFolder() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val outcome = VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildArchive(buildSelf(0x200L), false)),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+            )
+            assertTrue(outcome is VitaminCleaner.Outcome.Cleaned)
+            val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+            assertEquals(0, result.removedEntries)
+            assertEquals(0, result.mergedFiles)
+            assertEquals(3, result.fileCount)
+            assertEquals(entryModuleStart, SelfInfo(
+                ZipFile(result.file).use { zf ->
+                    zf.getInputStream(zf.getEntry("eboot.bin")!!).use { it.readBytes() }
+                },
+                "eboot.bin",
+            ).moduleStart)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun installerOnlyVpkRequestsDataFolder() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val outcome = VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildInstallerArchive(buildSelf(0x200L))),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+            )
+            assertTrue(outcome is VitaminCleaner.Outcome.NeedsDataFolder)
+            val needs = outcome as VitaminCleaner.Outcome.NeedsDataFolder
+            assertEquals("TestGame", needs.moduleName)
+            assertEquals(entryVaddr, needs.entryAddress)
+            assertEquals(0, dir.listFiles()?.size ?: 0)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mergesCompanionFolderAndDropsSteroid() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val companion = listOf(
+                companion("sce_module/steroid.suprx", ByteArray(128)),
+                companion("sce_module/libfios3.suprx", ByteArray(256) { 1 }),
+                companion("run/data.bin", ByteArray(1024) { 2 }),
+                companion("sce_sys/param.sfo", ByteArray(64)), // duplicate VPK entry
+            )
+            val outcome = VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildInstallerArchive(buildSelf(0x200L))),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+                companion = companion,
+            )
+            assertTrue(outcome is VitaminCleaner.Outcome.Cleaned)
+            val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+            assertEquals("TestGame", result.moduleName)
+            assertEquals(1, result.removedEntries)
+            assertEquals(2, result.mergedFiles)
+            assertEquals(5, result.fileCount)
+            assertEquals(entryVaddr, result.entryAddress)
+            assertEquals(64, result.sha256.length)
+
+            ZipFile(result.file).use { zf ->
+                val names = HashSet<String>()
+                val en = zf.entries()
+                while (en.hasMoreElements()) names.add(en.nextElement().name)
+                assertEquals(5, names.size)
+                assertTrue("run/data.bin" in names)
+                assertTrue("sce_module/libfios3.suprx" in names)
+                assertTrue(names.none { it.contains("steroid") })
+                val bytes = zf.getInputStream(zf.getEntry("eboot.bin")!!).use { it.readBytes() }
+                val info = SelfInfo(bytes, "eboot.bin")
+                assertEquals(entryModuleStart, info.moduleStart)
+                assertNull(info.findVitaminStub())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test(expected = CleanerException::class)
+    fun rejectsCompanionPathTraversal() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildInstallerArchive(buildSelf(0x200L))),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+                companion = listOf(companion("../evil.bin", byteArrayOf(1))),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun companion(path: String, bytes: ByteArray) = CompanionFile(
+        path = path,
+        size = bytes.size.toLong(),
+        open = { ByteArrayInputStream(bytes) },
+    )
+
+    private fun buildInstallerArchive(self: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            zos.putNextEntry(ZipEntry("sce_sys/param.sfo"))
+            zos.write(ByteArray(64))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("sce_sys/icon0.png"))
+            zos.write(ByteArray(8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("eboot.bin"))
+            zos.write(self)
+            zos.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
     private fun buildArchive(self: ByteArray, withSteroid: Boolean): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zos ->

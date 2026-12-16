@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -21,12 +22,14 @@ import java.io.File
 
 class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
-    enum class Stage { Idle, Working, Saving, Done, AlreadyClean, Error }
+    enum class Stage { Idle, Working, Saving, Done, AlreadyClean, NeedsFolder, Error }
 
     data class State(
         val inputUri: Uri? = null,
         val inputName: String? = null,
         val inputSize: Long? = null,
+        val companionUri: Uri? = null,
+        val companionName: String? = null,
         val stage: Stage = Stage.Idle,
         val processed: Long = 0L,
         val total: Long? = null,
@@ -74,6 +77,23 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setCompanionFolder(uri: Uri) {
+        if (job?.isActive == true) return
+        val current = _state.value
+        if (current.inputUri == null) return
+        val id = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val name = id?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+            ?: "Selected folder"
+        _state.value = current.copy(
+            companionUri = uri,
+            companionName = name,
+            stage = Stage.Idle,
+            message = null,
+            error = null,
+        )
+        clean()
+    }
+
     fun clean() {
         val snapshot = _state.value
         val uri = snapshot.inputUri ?: return
@@ -99,6 +119,18 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
             val workDir = File(app.cacheDir, "clean").apply { mkdirs() }
 
             try {
+                val companion = snapshot.companionUri?.let { treeUri ->
+                    withContext(Dispatchers.IO) {
+                        val files = listTree(resolver, treeUri)
+                        val extra = files.sumOf { if (it.size > 0) it.size else 0L }
+                        val base = snapshot.inputSize
+                        if (base != null) {
+                            _state.value = _state.value.copy(total = base * 2 + extra)
+                        }
+                        files
+                    }
+                } ?: emptyList()
+
                 val outcome = withContext(Dispatchers.IO) {
                     resolver.openInputStream(uri)?.use { ins ->
                         VitaminCleaner.clean(
@@ -106,11 +138,25 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                             workDir = workDir,
                             onProgress = { done -> publishProgress(done) },
                             isCancelled = { cancelRequested },
+                            companion = companion,
                         )
                     } ?: throw CleanerException("could not open the selected file")
                 }
 
                 when (outcome) {
+                    is VitaminCleaner.Outcome.NeedsDataFolder -> {
+                        val fname = snapshot.inputName ?: "This VPK"
+                        _state.value = _state.value.copy(
+                            stage = Stage.NeedsFolder,
+                            processed = 0,
+                            total = null,
+                            message = "$fname is an installer-only VPK: it contains eboot.bin " +
+                                "and sce_sys, with the Vitamin loader stub, but no game data " +
+                                "or steroid.suprx. Select the companion folder next to it " +
+                                "(usually <title-id>_ftp).",
+                        )
+                    }
+
                     is VitaminCleaner.Outcome.AlreadyClean -> {
                         _state.value = _state.value.copy(
                             stage = Stage.AlreadyClean,
@@ -166,6 +212,55 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         if (now - lastPublish < 200) return
         lastPublish = now
         _state.value = _state.value.copy(processed = done)
+    }
+
+    private fun listTree(resolver: ContentResolver, treeUri: Uri): List<CompanionFile> {
+        val out = ArrayList<CompanionFile>()
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
+
+        fun walk(parentId: String, prefix: String) {
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+            resolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                val idCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (c.moveToNext()) {
+                    val docId = c.getString(idCol) ?: continue
+                    val name = c.getString(nameCol) ?: continue
+                    val mime = c.getString(mimeCol)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        walk(docId, "$prefix$name/")
+                    } else {
+                        val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        out.add(
+                            CompanionFile(
+                                path = "$prefix$name",
+                                size = size,
+                                open = {
+                                    resolver.openInputStream(docUri)
+                                        ?: throw CleanerException(
+                                            "could not open $name from the selected folder"
+                                        )
+                                },
+                            )
+                        )
+                    }
+                }
+            } ?: throw CleanerException("could not read the selected folder")
+        }
+
+        walk(rootId, "")
+        out.sortBy { it.path.lowercase() }
+        return out
     }
 
     private fun outputName(input: String?): String {

@@ -13,6 +13,16 @@ class CleanerException(message: String) : Exception(message)
 
 class CancelledException : Exception("Cancelled")
 
+/**
+ * A file from a companion folder (the `_ftp` half of a split release).
+ * [open] is called on the IO thread to stream the file into the output VPK.
+ */
+class CompanionFile(
+    val path: String,
+    val size: Long,
+    val open: () -> InputStream,
+)
+
 /** Little-endian readers for the SELF/ELF structures. */
 private object Le {
     fun u8(b: ByteArray, off: Int): Int = b[off].toInt() and 0xFF
@@ -308,6 +318,7 @@ object VitaminCleaner {
         val entryAddress: Long,
         val importCount: Int,
         val removedEntries: Int,
+        val mergedFiles: Int,
         val fileCount: Int,
         val size: Long,
         val sha256: String,
@@ -316,6 +327,9 @@ object VitaminCleaner {
     sealed class Outcome {
         data class Cleaned(val result: Result) : Outcome()
         data class AlreadyClean(val moduleName: String, val moduleStart: Long) : Outcome()
+
+        /** Installer-only VPK (eboot + sce_sys, no game data); needs its `_ftp` folder. */
+        data class NeedsDataFolder(val moduleName: String, val entryAddress: Long) : Outcome()
     }
 
     fun clean(
@@ -323,8 +337,10 @@ object VitaminCleaner {
         workDir: File,
         onProgress: (Long) -> Unit,
         isCancelled: () -> Boolean,
+        companion: List<CompanionFile> = emptyList(),
     ): Outcome {
         val temp = File.createTempFile("clean-", ".vpk", workDir)
+        var mergedTemp: File? = null
         var keep = false
         try {
             var ebootName: String? = null
@@ -334,6 +350,8 @@ object VitaminCleaner {
             var removed = 0
             var files = 0
             var read = 0L
+            var gameContent = false
+            val seenNames = HashSet<String>()
 
             ZipInputStream(input.buffered(1 shl 20)).use { zis ->
                 ZipOutputStream(temp.outputStream().buffered(1 shl 20)).use { zos ->
@@ -391,8 +409,11 @@ object VitaminCleaner {
                             zos.write(payload)
                             zos.closeEntry()
                             files++
+                            seenNames.add(lower)
                             continue
                         }
+
+                        if (!lower.startsWith("sce_sys/")) gameContent = true
 
                         zos.putNextEntry(zipEntry(name, entry.time))
                         val buf = ByteArray(256 * 1024)
@@ -406,6 +427,7 @@ object VitaminCleaner {
                         }
                         zos.closeEntry()
                         files++
+                        seenNames.add(lower)
                     }
                 }
             }
@@ -432,8 +454,75 @@ object VitaminCleaner {
                 throw CleanerException("eboot imports steroid; refusing to patch")
             }
 
+            // Split release: an installer-only VPK holds just eboot.bin and
+            // sce_sys/*, with the Vitamin stub still in place and no steroid
+            // module or game data. Its companion _ftp folder has the rest.
+            if (companion.isEmpty() && removed == 0 && !gameContent) {
+                return Outcome.NeedsDataFolder(si.moduleName, entryAddr)
+            }
+
+            var output = temp
+            var mergedFiles = 0
+            if (companion.isNotEmpty()) {
+                val out = File.createTempFile("merge-", ".vpk", workDir)
+                mergedTemp = out
+                val buf = ByteArray(256 * 1024)
+                ZipOutputStream(out.outputStream().buffered(1 shl 20)).use { zos ->
+                    zos.setLevel(Deflater.DEFAULT_COMPRESSION)
+                    ZipFile(temp).use { zf ->
+                        val en = zf.entries()
+                        while (en.hasMoreElements()) {
+                            val e = en.nextElement()
+                            if (e.isDirectory) continue
+                            if (isCancelled()) throw CancelledException()
+                            zos.putNextEntry(zipEntry(e.name, e.time))
+                            zf.getInputStream(e).use { ins ->
+                                while (true) {
+                                    if (isCancelled()) throw CancelledException()
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    zos.write(buf, 0, n)
+                                    read += n
+                                    onProgress(read)
+                                }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                    for (cf in companion) {
+                        if (isCancelled()) throw CancelledException()
+                        val path = companionPath(cf.path)
+                        val lower = path.lowercase()
+                        if (lower.endsWith(STEROID_SUFFIX)) {
+                            removed++
+                            continue
+                        }
+                        // The VPK half is authoritative for files it contains.
+                        if (!seenNames.add(lower)) continue
+                        zos.putNextEntry(ZipEntry(path))
+                        cf.open().buffered(1 shl 16).use { ins ->
+                            while (true) {
+                                if (isCancelled()) throw CancelledException()
+                                val n = ins.read(buf)
+                                if (n < 0) break
+                                zos.write(buf, 0, n)
+                                read += n
+                                onProgress(read)
+                            }
+                        }
+                        zos.closeEntry()
+                        files++
+                        mergedFiles++
+                    }
+                }
+                if (mergedFiles == 0) {
+                    throw CleanerException("the selected folder did not add any game data")
+                }
+                output = out
+            }
+
             // Reopen the archive and verify what was written.
-            ZipFile(temp).use { zf ->
+            ZipFile(output).use { zf ->
                 if (zf.size() != files) {
                     throw CleanerException("output has ${zf.size()} entries, expected $files")
                 }
@@ -458,24 +547,41 @@ object VitaminCleaner {
                 }
             }
 
-            val sha = sha256(temp)
+            val sha = sha256(output)
             val result = Result(
-                file = temp,
+                file = output,
                 moduleName = si.moduleName,
                 moduleStart = si.moduleStart,
                 stubAddress = foundStub.stubVaddr,
                 entryAddress = entryAddr,
                 importCount = imports?.size ?: -1,
                 removedEntries = removed,
+                mergedFiles = mergedFiles,
                 fileCount = files,
-                size = temp.length(),
+                size = output.length(),
                 sha256 = sha,
             )
             keep = true
+            if (output !== temp) temp.delete()
             return Outcome.Cleaned(result)
         } finally {
-            if (!keep) temp.delete()
+            if (!keep) {
+                temp.delete()
+                mergedTemp?.delete()
+            }
         }
+    }
+
+    private fun companionPath(raw: String): String {
+        val path = raw.replace('\\', '/').trimStart('/')
+        if (path.isEmpty()) {
+            throw CleanerException("the selected folder contains a file with an empty path")
+        }
+        val parts = path.split('/')
+        if (parts.any { it.isEmpty() || it == "." || it == ".." }) {
+            throw CleanerException("invalid path in the selected folder: $raw")
+        }
+        return path
     }
 
     private fun zipEntry(name: String, time: Long): ZipEntry {

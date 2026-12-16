@@ -78,6 +78,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val pickFolder =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                vm.setCompanionFolder(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -86,6 +99,7 @@ class MainActivity : ComponentActivity() {
                 CleanerScreen(
                     state = state,
                     onPick = { pickFile.launch(arrayOf("*/*")) },
+                    onPickFolder = { pickFolder.launch(null) },
                     onClean = vm::clean,
                     onCancel = vm::cancel,
                     onReset = vm::reset,
@@ -152,6 +166,7 @@ private val DarkScheme = darkColorScheme(
 private fun CleanerScreen(
     state: CleanerViewModel.State,
     onPick: () -> Unit,
+    onPickFolder: () -> Unit,
     onClean: () -> Unit,
     onCancel: () -> Unit,
     onReset: () -> Unit,
@@ -213,11 +228,32 @@ private fun CleanerScreen(
                     error = false,
                 )
 
+                CleanerViewModel.Stage.NeedsFolder -> NeedsFolderCard(
+                    state = state,
+                    onPickFolder = onPickFolder,
+                    onPickOther = onPick,
+                )
+
                 CleanerViewModel.Stage.Error -> MessageCard(
                     icon = Icons.Filled.Warning,
                     title = "Could not clean this file",
                     body = state.error ?: "Unknown error",
                     error = true,
+                    actions = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (state.companionUri != null) {
+                                TextButton(onClick = onPickFolder) {
+                                    Text("Select data folder")
+                                }
+                            }
+                            TextButton(onClick = onReset) {
+                                Text("Start over")
+                            }
+                        }
+                    },
                 )
 
                 else -> Unit
@@ -258,7 +294,8 @@ private fun IntroCard() {
                 )
                 Text(
                     "Repoints module_start at the real entry point, deletes " +
-                        "sce_module/steroid.suprx, and repacks the archive. Your input " +
+                        "sce_module/steroid.suprx, and repacks the archive. Installer-only " +
+                        "VPKs are merged with their companion _ftp folder. Your input " +
                         "file is never modified.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -309,6 +346,13 @@ private fun SourceCard(
                             formatBytes(it),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    state.companionName?.let {
+                        Text(
+                            "Data folder: $it",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
@@ -365,7 +409,11 @@ private fun ProgressCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                if (saving) "Saving to Downloads" else "Cleaning",
+                when {
+                    saving -> "Saving to Downloads"
+                    state.companionUri != null -> "Merging and cleaning"
+                    else -> "Cleaning"
+                },
                 style = MaterialTheme.typography.titleMedium,
             )
 
@@ -470,6 +518,9 @@ private fun ResultCard(
                     (if (result.removedEntries == 1) "entry" else "entries"),
                 content,
             )
+            if (result.mergedFiles > 0) {
+                DetailRow("Merged", "${result.mergedFiles} folder files", content)
+            }
             DetailRow("Files", result.fileCount.toString(), content)
             DetailRow("Size", formatBytes(result.size), content)
 
@@ -542,6 +593,7 @@ private fun MessageCard(
     title: String,
     body: String,
     error: Boolean,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     val container = if (error) {
         MaterialTheme.colorScheme.errorContainer
@@ -571,6 +623,70 @@ private fun MessageCard(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium, color = content)
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = content)
+                if (actions != null) {
+                    Spacer(Modifier.height(4.dp))
+                    actions()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeedsFolderCard(
+    state: CleanerViewModel.State,
+    onPickFolder: () -> Unit,
+    onPickOther: () -> Unit,
+) {
+    val content = MaterialTheme.colorScheme.onSecondaryContainer
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+        shape = MaterialTheme.shapes.large,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = content,
+                )
+                Text(
+                    "Installer-only VPK",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = content,
+                )
+            }
+            Text(
+                state.message
+                    ?: "This VPK only contains eboot.bin and sce_sys. Select the companion folder to merge the game data.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = content,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = onPickFolder,
+                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                ) {
+                    Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Select data folder")
+                }
+                TextButton(onClick = onPickOther) {
+                    Text("Pick another VPK")
+                }
             }
         }
     }

@@ -26,6 +26,20 @@ Output goes to `Download/<name>-clean.vpk` via MediaStore, then can be shared.
 The input file is never modified. No storage permission is needed (the app
 targets API 29+ and uses MediaStore).
 
+## Split releases (`*_install.vpk` + `*_ftp/`)
+
+Some Vitamin releases ship in two halves: `TITLEID_install.vpk` holds only
+`eboot.bin` + `sce_sys/*`, while `TITLEID_ftp/` holds the `run/` game data and
+`sce_module/` libraries (including `steroid.suprx`). Neither half works alone.
+
+- The app detects an installer-only VPK: Vitamin stub present, no
+  `steroid.suprx`, and no entries outside `eboot.bin` and `sce_sys/`.
+- It asks you to select the companion folder (SAF folder picker).
+- It merges both halves into one VPK, drops any `steroid.suprx` from either
+  half, keeps the VPK's entries when paths collide, and validates the output.
+- If the selected folder adds no game data, the app refuses and lets you pick
+  a different folder.
+
 ## Detection is pattern based, not game specific
 
 No offsets are hardcoded. The app refuses instead of guessing when:
