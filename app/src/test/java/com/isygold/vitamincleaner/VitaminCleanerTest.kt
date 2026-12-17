@@ -1,5 +1,6 @@
 package com.isygold.vitamincleaner
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,6 +55,52 @@ class VitaminCleanerTest {
                 val info = SelfInfo(bytes, "eboot.bin")
                 assertEquals(entryModuleStart, info.moduleStart)
                 assertNull(info.findVitaminStub())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun restoresHookedImportAndRepointsModuleStartExport() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val outcome = VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildArchive(buildHookedSelf(), true)),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+            )
+            assertTrue(outcome is VitaminCleaner.Outcome.Cleaned)
+            val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+            assertEquals(1, result.removedEntries)
+            assertEquals(entryVaddr, result.entryAddress)
+
+            ZipFile(result.file).use { zf ->
+                val bytes = zf.getInputStream(zf.getEntry("eboot.bin")!!).use { it.readBytes() }
+                val info = SelfInfo(bytes, "eboot.bin")
+                assertEquals(entryModuleStart, info.moduleStart)
+                assertNull(info.findVitaminStub())
+
+                val exports = info.moduleStartExports()
+                assertEquals(1, exports.size)
+                assertEquals(entryVaddr, exports[0].value)
+                assertTrue(info.findHookRestorations().second.isEmpty())
+
+                val table = info.readImportTables().single()
+                assertEquals(
+                    listOf(0x81000600L, 0x81000610L, 0x81000620L, 0x81000630L),
+                    table.entries,
+                )
+                assertNull(info.hookThunkTarget(0x81000610L))
+                for (slot in table.entries) {
+                    val seg = info.segmentForVaddr(slot)!!
+                    val off = info.vaddrToFile(seg, slot).toInt()
+                    assertArrayEquals(
+                        SelfInfo.DEFAULT_IMPORT_STUB,
+                        bytes.copyOfRange(off, off + SelfInfo.IMPORT_STUB_SIZE),
+                    )
+                }
             }
         } finally {
             dir.deleteRecursively()
@@ -568,6 +615,157 @@ class VitaminCleanerTest {
             }
         }
         return out.toByteArray()
+    }
+
+    private fun buildHookedSelf(): ByteArray {
+        val data = ByteArray(headerLen + seg0Size)
+
+        fun u8(off: Int, v: Int) {
+            data[off] = v.toByte()
+        }
+
+        fun u16(off: Int, v: Int) {
+            u8(off, v and 0xFF)
+            u8(off + 1, (v ushr 8) and 0xFF)
+        }
+
+        fun u32(off: Int, v: Long) {
+            u16(off, (v and 0xFFFF).toInt())
+            u16(off + 2, ((v ushr 16) and 0xFFFF).toInt())
+        }
+
+        fun u64(off: Int, v: Long) {
+            u32(off, v and 0xFFFFFFFFL)
+            u32(off + 4, v ushr 32)
+        }
+
+        // SELF header
+        u32(0x00, 0x00454353L)
+        u32(0x04, 3L)
+        u16(0x08, 0)
+        u16(0x0A, 1)
+        u32(0x0C, 0L)
+        u64(0x10, headerLen.toLong())
+        u64(0x18, 0x1000L)
+        u64(0x20, data.size.toLong())
+        u64(0x28, 0L)
+        u64(0x30, 0L)
+        u64(0x38, 0L)
+        u64(0x40, 0xA0L)
+        u64(0x48, 0xE0L)
+
+        // ELF header
+        val e = 0xA0
+        u8(e, 0x7F)
+        u8(e + 1, 'E'.code)
+        u8(e + 2, 'L'.code)
+        u8(e + 3, 'F'.code)
+        u8(e + 4, 1)
+        u8(e + 5, 1)
+        u8(e + 6, 1)
+        u16(e + 16, 0xFE00)
+        u16(e + 18, 40)
+        u32(e + 20, 1L)
+        u32(e + 24, 0x100L)
+        u32(e + 28, 0xE0L)
+        u32(e + 36, 0x05000000L)
+        u16(e + 40, 52)
+        u16(e + 42, 32)
+        u16(e + 44, 1)
+
+        // Program header
+        u32(0xE0, 1L)
+        u32(0xE4, seg0Off.toLong())
+        u32(0xE8, seg0Vaddr)
+        u32(0xEC, seg0Vaddr)
+        u32(0xF0, seg0Size.toLong())
+        u32(0xF4, seg0Size.toLong())
+        u32(0xF8, 5L)
+        u32(0xFC, 0L)
+
+        val seg = headerLen + seg0Off
+        fun at(segOff: Int): Int = seg + segOff
+
+        // Module info
+        val mi = at(0x100)
+        u16(mi, 0)
+        u16(mi + 2, 0x101)
+        "TestGame".toByteArray(Charsets.ISO_8859_1).copyInto(data, mi + 4)
+        data[mi + 31] = 6
+        u32(mi + 32, 0L)
+        u32(mi + 36, 0x5A0L)
+        u32(mi + 40, 0x5C0L)
+        u32(mi + 44, 0x500L)
+        u32(mi + 48, 0x524L)
+        u32(mi + 52, 0x11223344L)
+        u32(mi + 56, 0L)
+        u32(mi + 60, 0L)
+        u32(mi + 64, 0L)
+        u32(mi + 68, 0x200L)
+        u32(mi + 72, 0xFFFFFFFFL)
+
+        // Vitamin stub at 0x200
+        val stub = at(0x200)
+        u16(stub, 0x4801)
+        u16(stub + 2, 0x4C02)
+        u16(stub + 4, 0x4720)
+        u32(stub + 8, 0x81000400L)
+        u32(stub + 12, entryVaddr)
+
+        u16(at(0x300), 0x4770)
+
+        val path = "app0:sce_module/steroid.suprx\u0000".toByteArray(Charsets.ISO_8859_1)
+        path.copyInto(data, at(0x400))
+
+        // Short import record at 0x500 (0x24 bytes)
+        val imp = at(0x500)
+        u16(imp, 0x24)
+        u16(imp + 2, 0)
+        u16(imp + 4, 0)
+        u16(imp + 6, 4)
+        u32(imp + 0x08, 0L)
+        u32(imp + 0x0C, 0L)
+        u32(imp + 0x10, 0x81000540L)
+        u32(imp + 0x14, 0x81000560L)
+        u32(imp + 0x18, 0x81000580L)
+        u32(imp + 0x1C, 0L)
+        u32(imp + 0x20, 0L)
+
+        "TestLib\u0000".toByteArray(Charsets.ISO_8859_1).copyInto(data, at(0x540))
+        val nids = longArrayOf(0x11111111L, 0x22222222L, 0x33333333L, 0x44444444L)
+        for (i in nids.indices) u32(at(0x560) + i * 4, nids[i])
+        val entries = longArrayOf(0x81000600L, 0x81000630L, 0x81000620L, 0x81000630L)
+        for (i in entries.indices) u32(at(0x580) + i * 4, entries[i])
+
+        // Export record at 0x5A0 (0x20 bytes), NID_MODULE_START -> stub
+        val exp = at(0x5A0)
+        u16(exp, 0x20)
+        u16(exp + 2, 0)
+        u16(exp + 4, 0x8000)
+        u16(exp + 6, 1)
+        u32(exp + 8, 0L)
+        u32(exp + 12, 0L)
+        u32(exp + 16, 0L)
+        u32(exp + 20, 0L)
+        u32(exp + 24, 0x810005C0L)
+        u32(exp + 28, 0x810005D0L)
+        u32(at(0x5C0), 0x935CD196L)
+        u32(at(0x5D0), 0x81000201L)
+
+        // Four contiguous 16-byte stub slots; index 1 is the hooked slot.
+        for (off in intArrayOf(0x600, 0x620, 0x630)) {
+            SelfInfo.DEFAULT_IMPORT_STUB.copyInto(data, at(off))
+        }
+        val thunk = byteArrayOf(
+            0x00, 0xCF.toByte(), 0x00, 0xE3.toByte(),
+            0x00, 0xC1.toByte(), 0x48, 0xE3.toByte(),
+            0x00, 0xC0.toByte(), 0x9C.toByte(), 0xE5.toByte(),
+            0x1C, 0xFF.toByte(), 0x2F, 0xE1.toByte(),
+        )
+        thunk.copyInto(data, at(0x610))
+        u32(at(0xF00), 0x81000600L)
+
+        return data
     }
 
     private fun buildSelf(moduleStart: Long): ByteArray {

@@ -340,7 +340,8 @@ private fun IntroCard() {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    "Repoints module_start at the real entry point, deletes " +
+                    "Repoints module_start and the NID_MODULE_START export at the real " +
+                        "entry point, restores Vitamin-hooked I/O import stubs, deletes " +
                         "sce_module/steroid.suprx, and repacks the archive. Installer-only " +
                         "VPKs are merged with their _ftp folder or zip, zip-wrapped " +
                         "releases are unwrapped automatically, and password-protected zips " +

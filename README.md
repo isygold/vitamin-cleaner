@@ -11,15 +11,21 @@ Python CLI). The patching logic is a direct Kotlin port of the validated CLI.
 
 Vitamin repoints `module_info.module_start` in `eboot.bin` at a Thumb stub that
 loads `app0:sce_module/steroid.suprx` and then tail-calls the real entry point.
-The app:
+For a handful of `SceAppUtil`/`SceLibKernel` I/O imports it also replaces the
+original 16-byte stub slots with ARM thunks and redirects their import-table
+entries at a shared dead stub. The app:
 
 1. stream-reads the selected VPK/zip,
 2. parses the SELF/ELF headers and locates module info via `e_entry`,
 3. scans the `module_start` target for Thumb `ldr Rt, [pc, #imm]` literals,
 4. confirms the stub by finding the `steroid.suprx` path string,
-5. repoints `module_start` at the real entry point,
-6. drops `sce_module/steroid.suprx`,
-7. repacks, reopens the output, and validates it before saving.
+5. repoints `module_start` and the main `NID_MODULE_START` export at the real
+   entry point,
+6. finds hooked imports from duplicate entry targets and executable
+   `movw`/`movt`/`ldr`/`bx` thunk slots, points them back at their original
+   contiguous stub slots, and restores the normal unresolved-stub bytes,
+7. drops `sce_module/steroid.suprx`,
+8. repacks, reopens the output, and validates it before saving.
 
 Output goes to `Download/<name>-clean.vpk` via MediaStore, then can be shared.
 
@@ -77,7 +83,9 @@ No offsets are hardcoded. The app refuses instead of guessing when:
 - the entry is outside an executable segment,
 - the entry falls outside the module info segment,
 - the import table mentions `steroid`,
+- a hooked-import layout is ambiguous,
 - the patched eboot still matches the stub signature,
+- a stale `NID_MODULE_START` export or hook redirect remains,
 - the output archive fails validation.
 
 ## What it cannot do
@@ -106,5 +114,6 @@ Local builds need JDK 17 and the Android SDK (compileSdk 34).
   parser, stub detector, streaming repacker and output validation
 - `CleanerViewModel.kt` — background job, progress, MediaStore output
 - `MainActivity.kt` — Compose UI
-- `app/src/test/java/.../VitaminCleanerTest.kt` — JVM tests against a
-  synthetic SELF shaped like the verified Limbo vector
+- `app/src/test/java/.../VitaminCleanerTest.kt` — JVM tests against synthetic
+  SELFs shaped like the verified Limbo vector and the Unit 13 hooked-import
+  layout

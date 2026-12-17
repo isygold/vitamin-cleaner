@@ -32,6 +32,13 @@ private object Le {
     fun u32(b: ByteArray, off: Int): Long =
         u16(b, off).toLong() or (u16(b, off + 2).toLong() shl 16)
 
+    fun putU32(b: ByteArray, off: Int, v: Long) {
+        b[off] = (v and 0xFF).toByte()
+        b[off + 1] = ((v ushr 8) and 0xFF).toByte()
+        b[off + 2] = ((v ushr 16) and 0xFF).toByte()
+        b[off + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+
     fun i64(b: ByteArray, off: Int): Long = u32(b, off) or (u32(b, off + 4) shl 32)
 }
 
@@ -70,6 +77,32 @@ class SelfInfo(val data: ByteArray, val path: String) {
         val candidates: List<Literal>,
     )
 
+    data class ImportTable(
+        val lib: String,
+        val nids: List<Long>,
+        val entries: List<Long>,
+        val entryTableFile: Long,
+    )
+
+    data class HookRestoration(
+        val lib: String,
+        val index: Int,
+        val nid: Long,
+        val oldEntry: Long,
+        val newEntry: Long,
+        val slot: Long,
+        val hookTarget: Long,
+        val direct: Boolean,
+        val entryFile: Long,
+    )
+
+    data class ModuleStartExport(
+        val lib: String,
+        val index: Int,
+        val value: Long,
+        val fileOff: Long,
+    )
+
     val headerLen: Long
     val elfOffset: Long
     val phdrOffset: Long
@@ -84,6 +117,8 @@ class SelfInfo(val data: ByteArray, val path: String) {
     val moduleName: String
     val moduleNid: Long
     val moduleStart: Long
+    val exportTop: Long
+    val exportEnd: Long
     val importTop: Long
     val importEnd: Long
 
@@ -151,6 +186,8 @@ class SelfInfo(val data: ByteArray, val path: String) {
         val mi = moduleInfoFile.toInt()
         moduleName = readName(mi + 4)
         moduleNid = Le.u32(data, mi + 52)
+        exportTop = Le.u32(data, mi + 36)
+        exportEnd = Le.u32(data, mi + 40)
         importTop = Le.u32(data, mi + 44)
         importEnd = Le.u32(data, mi + 48)
         moduleStart = Le.u32(data, mi + MODULE_START_OFF)
@@ -188,24 +225,242 @@ class SelfInfo(val data: ByteArray, val path: String) {
         return String(data, start, i - start, Charsets.ISO_8859_1)
     }
 
-    fun readImports(): List<String> {
-        val seg = phdrs[moduleInfoSeg]
-        var off = importTop
-        val names = ArrayList<String>()
-        while (off < importEnd) {
-            val base = headerLen + seg.offset + off
-            if (base >= data.size) break
-            val size = Le.u8(data, base.toInt())
-            if (size == 0) break
-            val libname = when (size) {
-                0x34 -> Le.u32(data, base.toInt() + 0x14)
-                0x24 -> Le.u32(data, base.toInt() + 0x10)
-                else -> throw CleanerException("unknown import entry size 0x%x".format(size))
-            }
-            if (libname != 0L) readStringAtVaddr(libname)?.let { names.add(it) }
-            off += size
+    private fun u32Table(vaddr: Long, count: Int): Pair<List<Long>, Long> {
+        val segIndex = segmentForVaddr(vaddr)
+            ?: throw CleanerException("$path: table 0x%08x is outside segments".format(vaddr))
+        val off = vaddrToFile(segIndex, vaddr)
+        val size = count.toLong() * 4L
+        if (off < 0 || off + size > data.size) {
+            throw CleanerException("$path: table 0x%08x is out of range".format(vaddr))
         }
-        return names
+        val values = ArrayList<Long>(count)
+        var pos = off.toInt()
+        for (i in 0 until count) {
+            values.add(Le.u32(data, pos))
+            pos += 4
+        }
+        return values to off
+    }
+
+    fun readImportTables(): List<ImportTable> {
+        val seg = phdrs[moduleInfoSeg]
+        val base = headerLen + seg.offset
+        var off = importTop
+        val tables = ArrayList<ImportTable>()
+        while (off < importEnd) {
+            val pos = base + off
+            if (pos < 0 || pos + 0x24 > data.size) {
+                throw CleanerException(
+                    "$path: import entry at segment offset 0x%x is out of range".format(off)
+                )
+            }
+            val p = pos.toInt()
+            val size = Le.u8(data, p)
+            if (size == 0) break
+            val libname: Long
+            val nidt: Long
+            val entt: Long
+            when (size) {
+                0x34 -> {
+                    libname = Le.u32(data, p + 0x14)
+                    nidt = Le.u32(data, p + 0x1C)
+                    entt = Le.u32(data, p + 0x20)
+                }
+                0x24 -> {
+                    libname = Le.u32(data, p + 0x10)
+                    nidt = Le.u32(data, p + 0x14)
+                    entt = Le.u32(data, p + 0x18)
+                }
+                else -> throw CleanerException(
+                    "$path: unknown import entry size 0x%x at segment offset 0x%x"
+                        .format(size, off)
+                )
+            }
+            if (pos + size > data.size) {
+                throw CleanerException(
+                    "$path: import entry at segment offset 0x%x is truncated".format(off)
+                )
+            }
+            val lib = if (libname != 0L) readStringAtVaddr(libname) else null
+            val nf = Le.u16(data, p + 6)
+            if (nf > 0) {
+                if (nidt == 0L || entt == 0L) {
+                    throw CleanerException(
+                        "$path: import table 0x%x has functions without tables".format(off)
+                    )
+                }
+                val (nids, _) = u32Table(nidt, nf)
+                val (entries, entryFile) = u32Table(entt, nf)
+                tables.add(ImportTable(lib ?: "", nids, entries, entryFile))
+            } else {
+                tables.add(ImportTable(lib ?: "", emptyList(), emptyList(), -1L))
+            }
+            off += size.toLong()
+        }
+        return tables
+    }
+
+    fun readImports(): List<String> =
+        readImportTables().filter { it.lib.isNotEmpty() }.map { it.lib }
+
+    fun hookThunkTarget(vaddr: Long): Long? {
+        if ((vaddr and 3L) != 0L) return null
+        val segIndex = segmentForVaddr(vaddr) ?: return null
+        if ((phdrs[segIndex].flags and PF_X) == 0L) return null
+        val off = vaddrToFile(segIndex, vaddr)
+        if (off < 0 || off + IMPORT_STUB_SIZE.toLong() > data.size) return null
+        val o = off.toInt()
+        val w0 = Le.u32(data, o)
+        val w1 = Le.u32(data, o + 4)
+        val w2 = Le.u32(data, o + 8)
+        val w3 = Le.u32(data, o + 12)
+        if ((w0 and 0xFFF00000L) != 0xE3000000L) return null
+        if ((w1 and 0xFFF00000L) != 0xE3400000L) return null
+        val rt = (w0 ushr 12) and 0xFL
+        if (((w1 ushr 12) and 0xFL) != rt) return null
+        val lo = (((w0 ushr 16) and 0xFL) shl 12) or (w0 and 0xFFFL)
+        val hi = (((w1 ushr 16) and 0xFL) shl 12) or (w1 and 0xFFFL)
+        val target = (hi shl 16) or lo
+        if (w2 != (0xE5900000L or (rt shl 16) or (rt shl 12))) return null
+        if (w3 != (0xE12FFF10L or rt)) return null
+        if (segmentForVaddr(target) == null) return null
+        return target
+    }
+
+    fun findHookRestorations(): Pair<List<ImportTable>, List<HookRestoration>> {
+        val tables = readImportTables()
+        val counts = HashMap<Long, Int>()
+        for (table in tables) {
+            for (target in table.entries) {
+                counts[target] = (counts[target] ?: 0) + 1
+            }
+        }
+        val plans = ArrayList<HookRestoration>()
+        val plannedSlots = HashSet<Long>()
+
+        fun addPlan(
+            table: ImportTable,
+            index: Int,
+            oldEntry: Long,
+            slot: Long,
+            hookTarget: Long,
+            direct: Boolean,
+        ) {
+            if (!plannedSlots.add(slot)) {
+                throw CleanerException(
+                    "$path: two hooked imports resolve to the same stub slot 0x%08x"
+                        .format(slot)
+                )
+            }
+            plans.add(
+                HookRestoration(
+                    lib = table.lib,
+                    index = index,
+                    nid = table.nids[index],
+                    oldEntry = oldEntry,
+                    newEntry = slot,
+                    slot = slot,
+                    hookTarget = hookTarget,
+                    direct = direct,
+                    entryFile = table.entryTableFile + index.toLong() * 4L,
+                )
+            )
+        }
+
+        for (table in tables) {
+            val nids = table.nids
+            val entries = table.entries
+            for (i in nids.indices) {
+                val target = entries[i]
+                val directHook = hookThunkTarget(target)
+                if (directHook != null) {
+                    addPlan(table, i, target, target, directHook, true)
+                    continue
+                }
+                if ((counts[target] ?: 0) <= 1) continue
+
+                var left: Long? = null
+                var right: Long? = null
+                for (j in i - 1 downTo 0) {
+                    val t = entries[j]
+                    if (counts[t] == 1 && hookThunkTarget(t) == null) {
+                        left = (t + (i - j).toLong() * IMPORT_STUB_SIZE) and 0xFFFFFFFFL
+                        break
+                    }
+                }
+                for (j in i + 1 until entries.size) {
+                    val t = entries[j]
+                    if (counts[t] == 1 && hookThunkTarget(t) == null) {
+                        right = (t - (j - i).toLong() * IMPORT_STUB_SIZE) and 0xFFFFFFFFL
+                        break
+                    }
+                }
+                val candidates = listOfNotNull(left, right).distinct()
+                if (candidates.isEmpty()) continue
+                val expected: Long
+                if (candidates.size > 1) {
+                    val thunkCandidates = candidates.filter { hookThunkTarget(it) != null }
+                    if (thunkCandidates.size != 1) {
+                        throw CleanerException(
+                            "$path: cannot resolve original stub slot for ${table.lib} " +
+                                "import $i (NID 0x%08x)".format(nids[i])
+                        )
+                    }
+                    expected = thunkCandidates[0]
+                } else {
+                    expected = candidates[0]
+                }
+                val hook = hookThunkTarget(expected) ?: continue
+                addPlan(table, i, target, expected, hook, false)
+            }
+        }
+        return tables to plans
+    }
+
+    fun moduleStartExports(): List<ModuleStartExport> {
+        val seg = phdrs[moduleInfoSeg]
+        val base = headerLen + seg.offset
+        var off = exportTop
+        val out = ArrayList<ModuleStartExport>()
+        while (off < exportEnd) {
+            val pos = base + off
+            if (pos < 0 || pos + 0x20 > data.size) {
+                throw CleanerException(
+                    "$path: export record at segment offset 0x%x is out of range".format(off)
+                )
+            }
+            val p = pos.toInt()
+            val size = Le.u8(data, p)
+            if (size == 0) break
+            if (size < 0x20 || pos + size.toLong() > data.size) {
+                throw CleanerException(
+                    "$path: malformed export record at segment offset 0x%x".format(off)
+                )
+            }
+            val nf = Le.u16(data, p + 6)
+            val libname = Le.u32(data, p + 20)
+            val nidt = Le.u32(data, p + 24)
+            val entt = Le.u32(data, p + 28)
+            val lib = if (libname != 0L) readStringAtVaddr(libname) else null
+            if (nf > 0 && nidt != 0L && entt != 0L) {
+                val (nids, _) = u32Table(nidt, nf)
+                val (entries, entryFile) = u32Table(entt, nf)
+                for (i in nids.indices) {
+                    if (nids[i] == NID_MODULE_START) {
+                        out.add(
+                            ModuleStartExport(
+                                lib = lib ?: "(main)",
+                                index = i,
+                                value = entries[i],
+                                fileOff = entryFile + i.toLong() * 4L,
+                            )
+                        )
+                    }
+                }
+            }
+            off += size.toLong()
+        }
+        return out
     }
 
     fun scanThumbLiterals(baseVaddr: Long, baseFile: Long, maxBytes: Int): List<Literal> {
@@ -283,11 +538,31 @@ class SelfInfo(val data: ByteArray, val path: String) {
 
     fun patchedBytes(newModuleStart: Long): ByteArray {
         val copy = data.copyOf()
-        val off = (moduleInfoFile + MODULE_START_OFF).toInt()
-        copy[off] = (newModuleStart and 0xFF).toByte()
-        copy[off + 1] = ((newModuleStart ushr 8) and 0xFF).toByte()
-        copy[off + 2] = ((newModuleStart ushr 16) and 0xFF).toByte()
-        copy[off + 3] = ((newModuleStart ushr 24) and 0xFF).toByte()
+        Le.putU32(copy, (moduleInfoFile + MODULE_START_OFF).toInt(), newModuleStart)
+
+        val seg = phdrs[moduleInfoSeg]
+        val newEntryVaddr = (seg.vaddr + newModuleStart) and 0xFFFFFFFFL
+        for (export in moduleStartExports()) {
+            Le.putU32(copy, export.fileOff.toInt(), newEntryVaddr)
+        }
+
+        val (_, plans) = findHookRestorations()
+        for (plan in plans) {
+            if (plan.newEntry != plan.oldEntry) {
+                Le.putU32(copy, plan.entryFile.toInt(), plan.newEntry)
+            }
+            val slotSeg = segmentForVaddr(plan.slot)
+                ?: throw CleanerException(
+                    "$path: hook stub slot 0x%08x is outside segments".format(plan.slot)
+                )
+            val slotFile = vaddrToFile(slotSeg, plan.slot)
+            if (slotFile < 0 || slotFile + IMPORT_STUB_SIZE > copy.size) {
+                throw CleanerException(
+                    "$path: hook stub slot 0x%08x is out of range".format(plan.slot)
+                )
+            }
+            DEFAULT_IMPORT_STUB.copyInto(copy, slotFile.toInt())
+        }
         return copy
     }
 
@@ -299,6 +574,14 @@ class SelfInfo(val data: ByteArray, val path: String) {
         const val ET_SCE_RELEXEC = 0xFE01
         const val MODULE_START_OFF = 0x44
         const val MODULE_INFO_SIZE = 0x5C
+        const val NID_MODULE_START = 0x935CD196L
+        const val IMPORT_STUB_SIZE = 0x10
+        val DEFAULT_IMPORT_STUB = byteArrayOf(
+            0x00, 0x00, 0xE0.toByte(), 0xE3.toByte(),
+            0x1E, 0xFF.toByte(), 0x2F, 0xE1.toByte(),
+            0x00, 0x00, 0xA0.toByte(), 0xE1.toByte(),
+            0x00, 0x00, 0x00, 0x00,
+        )
     }
 }
 
@@ -402,6 +685,16 @@ object VitaminCleaner {
                                 }
                                 if (patchedInfo.findVitaminStub() != null) {
                                     throw CleanerException("patched eboot still matches the Vitamin stub")
+                                }
+                                val expectedExport = (seg.vaddr + newStart) and 0xFFFFFFFFL
+                                if (patchedInfo.moduleStartExports().any { it.value != expectedExport }) {
+                                    throw CleanerException("patched eboot has a stale NID_MODULE_START export")
+                                }
+                                val leftover = patchedInfo.findHookRestorations().second
+                                if (leftover.isNotEmpty()) {
+                                    throw CleanerException(
+                                        "patched eboot still has ${leftover.size} Vitamin hook redirect(s)"
+                                    )
                                 }
                             }
 
@@ -544,6 +837,16 @@ object VitaminCleaner {
                 }
                 if (outInfo.findVitaminStub() != null) {
                     throw CleanerException("output eboot still has a Vitamin stub")
+                }
+                val expectedExport = (outInfo.phdrs[outInfo.moduleInfoSeg].vaddr + newStart) and 0xFFFFFFFFL
+                if (outInfo.moduleStartExports().any { it.value != expectedExport }) {
+                    throw CleanerException("output eboot has a stale NID_MODULE_START export")
+                }
+                val leftover = outInfo.findHookRestorations().second
+                if (leftover.isNotEmpty()) {
+                    throw CleanerException(
+                        "output eboot still has ${leftover.size} Vitamin hook redirect(s)"
+                    )
                 }
             }
 
