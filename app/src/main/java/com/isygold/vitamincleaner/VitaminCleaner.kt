@@ -103,6 +103,14 @@ class SelfInfo(val data: ByteArray, val path: String) {
         val fileOff: Long,
     )
 
+    data class ExportEntry(
+        val lib: String,
+        val nid: Long,
+        val index: Int,
+        val value: Long,
+        val fileOff: Long,
+    )
+
     val headerLen: Long
     val elfOffset: Long
     val phdrOffset: Long
@@ -417,11 +425,24 @@ class SelfInfo(val data: ByteArray, val path: String) {
         return tables to plans
     }
 
-    fun moduleStartExports(): List<ModuleStartExport> {
+    /**
+     * Every export entry, not just `NID_MODULE_START`. Vitamin repoints the
+     * main module_start export at its loader stub; some dumps also carry
+     * additional exports aimed at the same stub. Matching on the value makes
+     * the cleanup independent of the export's NID.
+     */
+    fun exportEntries(): List<ExportEntry> {
         val seg = phdrs[moduleInfoSeg]
         val base = headerLen + seg.offset
+        val out = ArrayList<ExportEntry>()
+        if (exportTop == exportEnd) return out
+        if (exportTop > exportEnd || exportEnd > seg.memsz) {
+            throw CleanerException(
+                "$path: export table range 0x%x..0x%x is outside the module info segment"
+                    .format(exportTop, exportEnd)
+            )
+        }
         var off = exportTop
-        val out = ArrayList<ModuleStartExport>()
         while (off < exportEnd) {
             val pos = base + off
             if (pos < 0 || pos + 0x20 > data.size) {
@@ -446,21 +467,38 @@ class SelfInfo(val data: ByteArray, val path: String) {
                 val (nids, _) = u32Table(nidt, nf)
                 val (entries, entryFile) = u32Table(entt, nf)
                 for (i in nids.indices) {
-                    if (nids[i] == NID_MODULE_START) {
-                        out.add(
-                            ModuleStartExport(
-                                lib = lib ?: "(main)",
-                                index = i,
-                                value = entries[i],
-                                fileOff = entryFile + i.toLong() * 4L,
-                            )
+                    out.add(
+                        ExportEntry(
+                            lib = lib ?: "(main)",
+                            nid = nids[i],
+                            index = i,
+                            value = entries[i],
+                            fileOff = entryFile + i.toLong() * 4L,
                         )
-                    }
+                    )
                 }
             }
             off += size.toLong()
         }
         return out
+    }
+
+    fun moduleStartExports(): List<ModuleStartExport> =
+        exportEntries()
+            .filter { it.nid == NID_MODULE_START }
+            .map {
+                ModuleStartExport(
+                    lib = it.lib,
+                    index = it.index,
+                    value = it.value,
+                    fileOff = it.fileOff,
+                )
+            }
+
+    /** Exports whose target is [vaddr] (ARM) or its Thumb form. */
+    fun exportsPointingTo(vaddr: Long): List<ExportEntry> {
+        val thumb = (vaddr or 1L) and 0xFFFFFFFFL
+        return exportEntries().filter { it.value == vaddr || it.value == thumb }
     }
 
     fun scanThumbLiterals(baseVaddr: Long, baseFile: Long, maxBytes: Int): List<Literal> {
@@ -542,8 +580,20 @@ class SelfInfo(val data: ByteArray, val path: String) {
 
         val seg = phdrs[moduleInfoSeg]
         val newEntryVaddr = (seg.vaddr + newModuleStart) and 0xFFFFFFFFL
-        for (export in moduleStartExports()) {
-            Le.putU32(copy, export.fileOff.toInt(), newEntryVaddr)
+        val oldStubVaddr = (seg.vaddr + moduleStart) and 0xFFFFFFFFL
+
+        // Repoint both the named module_start export and any other export
+        // that Vitamin redirected at the loader stub.
+        val exportOffsets = LinkedHashSet<Long>()
+        for (export in moduleStartExports()) exportOffsets.add(export.fileOff)
+        for (export in exportsPointingTo(oldStubVaddr)) exportOffsets.add(export.fileOff)
+        for (fileOff in exportOffsets) {
+            if (fileOff < 0 || fileOff + 4 > copy.size) {
+                throw CleanerException(
+                    "$path: export entry at file offset 0x%x is out of range".format(fileOff)
+                )
+            }
+            Le.putU32(copy, fileOff.toInt(), newEntryVaddr)
         }
 
         val (_, plans) = findHookRestorations()
@@ -679,23 +729,12 @@ object VitaminCleaner {
                                     )
                                 }
                                 payload = si.patchedBytes(newStart)
-                                val patchedInfo = SelfInfo(payload, name)
-                                if (patchedInfo.moduleStart != newStart) {
-                                    throw CleanerException("patch verification failed")
-                                }
-                                if (patchedInfo.findVitaminStub() != null) {
-                                    throw CleanerException("patched eboot still matches the Vitamin stub")
-                                }
-                                val expectedExport = (seg.vaddr + newStart) and 0xFFFFFFFFL
-                                if (patchedInfo.moduleStartExports().any { it.value != expectedExport }) {
-                                    throw CleanerException("patched eboot has a stale NID_MODULE_START export")
-                                }
-                                val leftover = patchedInfo.findHookRestorations().second
-                                if (leftover.isNotEmpty()) {
-                                    throw CleanerException(
-                                        "patched eboot still has ${leftover.size} Vitamin hook redirect(s)"
-                                    )
-                                }
+                                verifyPatchedEboot(
+                                    info = SelfInfo(payload, name),
+                                    label = "patched eboot",
+                                    newModuleStart = newStart,
+                                    oldStubVaddr = found.stubVaddr,
+                                )
                             }
 
                             zos.putNextEntry(zipEntry(name, entry.time))
@@ -831,23 +870,12 @@ object VitaminCleaner {
                 val entry = zf.getEntry(ebootName!!)
                     ?: throw CleanerException("output is missing eboot.bin")
                 val outBytes = zf.getInputStream(entry).use { it.readBytes() }
-                val outInfo = SelfInfo(outBytes, ebootName!!)
-                if (outInfo.moduleStart != newStart) {
-                    throw CleanerException("output module_start does not match the patch")
-                }
-                if (outInfo.findVitaminStub() != null) {
-                    throw CleanerException("output eboot still has a Vitamin stub")
-                }
-                val expectedExport = (outInfo.phdrs[outInfo.moduleInfoSeg].vaddr + newStart) and 0xFFFFFFFFL
-                if (outInfo.moduleStartExports().any { it.value != expectedExport }) {
-                    throw CleanerException("output eboot has a stale NID_MODULE_START export")
-                }
-                val leftover = outInfo.findHookRestorations().second
-                if (leftover.isNotEmpty()) {
-                    throw CleanerException(
-                        "output eboot still has ${leftover.size} Vitamin hook redirect(s)"
-                    )
-                }
+                verifyPatchedEboot(
+                    info = SelfInfo(outBytes, ebootName!!),
+                    label = "output eboot",
+                    newModuleStart = newStart,
+                    oldStubVaddr = foundStub.stubVaddr,
+                )
             }
 
             val sha = sha256(output)
@@ -872,6 +900,43 @@ object VitaminCleaner {
                 temp.delete()
                 mergedTemp?.delete()
             }
+        }
+    }
+
+    /**
+     * Refuses a partially cleaned eboot. A Vitamin wrapper leaves three kinds
+     * of traces, and all of them must be gone before the output is trusted:
+     * the `module_start` pointer, every export aimed at the loader stub, and
+     * every redirected import stub.
+     */
+    private fun verifyPatchedEboot(
+        info: SelfInfo,
+        label: String,
+        newModuleStart: Long,
+        oldStubVaddr: Long,
+    ) {
+        if (info.moduleStart != newModuleStart) {
+            throw CleanerException("$label module_start does not match the patch")
+        }
+        if (info.findVitaminStub() != null) {
+            throw CleanerException("$label still matches the Vitamin stub")
+        }
+        val expectedExport =
+            (info.phdrs[info.moduleInfoSeg].vaddr + newModuleStart) and 0xFFFFFFFFL
+        if (info.moduleStartExports().any { it.value != expectedExport }) {
+            throw CleanerException("$label has a stale NID_MODULE_START export")
+        }
+        val staleStubExports = info.exportsPointingTo(oldStubVaddr)
+        if (staleStubExports.isNotEmpty()) {
+            throw CleanerException(
+                "$label still has ${staleStubExports.size} export(s) pointing at the Vitamin stub"
+            )
+        }
+        val leftover = info.findHookRestorations().second
+        if (leftover.isNotEmpty()) {
+            throw CleanerException(
+                "$label still has ${leftover.size} Vitamin hook redirect(s)"
+            )
         }
     }
 

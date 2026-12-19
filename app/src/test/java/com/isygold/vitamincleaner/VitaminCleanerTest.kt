@@ -85,6 +85,10 @@ class VitaminCleanerTest {
                 val exports = info.moduleStartExports()
                 assertEquals(1, exports.size)
                 assertEquals(entryVaddr, exports[0].value)
+                val allExports = info.exportEntries()
+                assertEquals(2, allExports.size)
+                assertTrue(allExports.all { it.value == entryVaddr })
+                assertTrue(info.exportsPointingTo(0x81000200L).isEmpty())
                 assertTrue(info.findHookRestorations().second.isEmpty())
 
                 val table = info.readImportTables().single()
@@ -101,6 +105,41 @@ class VitaminCleanerTest {
                         bytes.copyOfRange(off, off + SelfInfo.IMPORT_STUB_SIZE),
                     )
                 }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun repointsStubExportEvenWithoutNidModuleStart() {
+        val dir = Files.createTempDirectory("vc-test").toFile()
+        try {
+            val input = buildHookedSelf(includeModuleStartExport = false)
+            val before = SelfInfo(input, "eboot.bin")
+            assertTrue(before.moduleStartExports().isEmpty())
+            assertEquals(1, before.exportsPointingTo(0x81000200L).size)
+
+            val outcome = VitaminCleaner.clean(
+                input = ByteArrayInputStream(buildArchive(input, true)),
+                workDir = dir,
+                onProgress = {},
+                isCancelled = { false },
+            )
+            assertTrue(outcome is VitaminCleaner.Outcome.Cleaned)
+            val result = (outcome as VitaminCleaner.Outcome.Cleaned).result
+            assertEquals(entryVaddr, result.entryAddress)
+
+            ZipFile(result.file).use { zf ->
+                val bytes = zf.getInputStream(zf.getEntry("eboot.bin")!!).use { it.readBytes() }
+                val info = SelfInfo(bytes, "eboot.bin")
+                assertEquals(entryModuleStart, info.moduleStart)
+                assertTrue(info.moduleStartExports().isEmpty())
+                assertTrue(info.exportsPointingTo(0x81000200L).isEmpty())
+                val export = info.exportEntries().single()
+                assertEquals(0xDEADBEEFL, export.nid)
+                assertEquals(entryVaddr, export.value)
+                assertTrue(info.findHookRestorations().second.isEmpty())
             }
         } finally {
             dir.deleteRecursively()
@@ -617,7 +656,7 @@ class VitaminCleanerTest {
         return out.toByteArray()
     }
 
-    private fun buildHookedSelf(): ByteArray {
+    private fun buildHookedSelf(includeModuleStartExport: Boolean = true): ByteArray {
         val data = ByteArray(headerLen + seg0Size)
 
         fun u8(off: Int, v: Int) {
@@ -694,7 +733,7 @@ class VitaminCleanerTest {
         data[mi + 31] = 6
         u32(mi + 32, 0L)
         u32(mi + 36, 0x5A0L)
-        u32(mi + 40, 0x5C0L)
+        u32(mi + 40, if (includeModuleStartExport) 0x5E0L else 0x5C0L)
         u32(mi + 44, 0x500L)
         u32(mi + 48, 0x524L)
         u32(mi + 52, 0x11223344L)
@@ -737,20 +776,29 @@ class VitaminCleanerTest {
         val entries = longArrayOf(0x81000600L, 0x81000630L, 0x81000620L, 0x81000630L)
         for (i in entries.indices) u32(at(0x580) + i * 4, entries[i])
 
-        // Export record at 0x5A0 (0x20 bytes), NID_MODULE_START -> stub
-        val exp = at(0x5A0)
-        u16(exp, 0x20)
-        u16(exp + 2, 0)
-        u16(exp + 4, 0x8000)
-        u16(exp + 6, 1)
-        u32(exp + 8, 0L)
-        u32(exp + 12, 0L)
-        u32(exp + 16, 0L)
-        u32(exp + 20, 0L)
-        u32(exp + 24, 0x810005C0L)
-        u32(exp + 28, 0x810005D0L)
-        u32(at(0x5C0), 0x935CD196L)
-        u32(at(0x5D0), 0x81000201L)
+        // Export records (0x20 bytes each). The wrapper repoints every export
+        // aimed at its stub, including NID_MODULE_START and any extra export.
+        fun exportRecord(segOff: Int, nidTable: Long, entryTable: Long) {
+            val exp = at(segOff)
+            u16(exp, 0x20)
+            u16(exp + 4, 0x8000)
+            u16(exp + 6, 1)
+            u32(exp + 24, nidTable)
+            u32(exp + 28, entryTable)
+        }
+
+        if (includeModuleStartExport) {
+            exportRecord(0x5A0, 0x810005E0L, 0x810005F0L)
+            exportRecord(0x5C0, 0x810005E8L, 0x810005F8L)
+            u32(at(0x5E0), SelfInfo.NID_MODULE_START)
+            u32(at(0x5E8), 0xDEADBEEFL)
+            u32(at(0x5F0), 0x81000201L)
+            u32(at(0x5F8), 0x81000201L)
+        } else {
+            exportRecord(0x5A0, 0x810005E0L, 0x810005F0L)
+            u32(at(0x5E0), 0xDEADBEEFL)
+            u32(at(0x5F0), 0x81000201L)
+        }
 
         // Four contiguous 16-byte stub slots; index 1 is the hooked slot.
         for (off in intArrayOf(0x600, 0x620, 0x630)) {

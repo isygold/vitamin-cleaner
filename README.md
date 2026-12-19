@@ -19,8 +19,8 @@ entries at a shared dead stub. The app:
 2. parses the SELF/ELF headers and locates module info via `e_entry`,
 3. scans the `module_start` target for Thumb `ldr Rt, [pc, #imm]` literals,
 4. confirms the stub by finding the `steroid.suprx` path string,
-5. repoints `module_start` and the main `NID_MODULE_START` export at the real
-   entry point,
+5. repoints `module_start` and every export aimed at the loader stub
+   (including `NID_MODULE_START`) at the real entry point,
 6. finds hooked imports from duplicate entry targets and executable
    `movw`/`movt`/`ldr`/`bx` thunk slots, points them back at their original
    contiguous stub slots, and restores the normal unresolved-stub bytes,
@@ -85,7 +85,7 @@ No offsets are hardcoded. The app refuses instead of guessing when:
 - the import table mentions `steroid`,
 - a hooked-import layout is ambiguous,
 - the patched eboot still matches the stub signature,
-- a stale `NID_MODULE_START` export or hook redirect remains,
+- a stale export aimed at the loader stub or a hook redirect remains,
 - the output archive fails validation.
 
 ## What it cannot do
