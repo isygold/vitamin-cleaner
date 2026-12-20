@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val releaseKeystoreFile: String? = System.getenv("VITAMIN_KEYSTORE_FILE")
+
 android {
     namespace = "com.isygold.vitamincleaner"
     compileSdk = 34
@@ -16,9 +18,21 @@ android {
         versionName = "1.4.0"
     }
 
+    signingConfigs {
+        if (!releaseKeystoreFile.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(releaseKeystoreFile)
+                storePassword = System.getenv("VITAMIN_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VITAMIN_KEY_ALIAS")
+                keyPassword = System.getenv("VITAMIN_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

@@ -35,6 +35,20 @@ that chosen document through the Storage Access Framework. This grants the
 app access to the selected storage location for saving/sharing without
 requesting broad all-files permission. The input file is never modified.
 
+## In-app updates
+
+The app checks GitHub Releases on launch and from the **App updates** card.
+When a newer signed release exists, it shows the release notes, downloads
+`vitamin-cleaner-<version>.apk`, checks the published `.apk.sha256` checksum
+and verifies that the APK is a newer build of this package, then opens
+Android's package installer. If Android blocks installs from this app the
+first time, the app opens the "install unknown apps" permission page and
+continues after you allow it.
+
+Releases are signed with a persistent release key. `v1.4.0` is the first
+signed build, so the old debug-signed APK must be uninstalled once before
+installing `v1.4.0`; later signed releases can update it in place.
+
 ## Split releases (`*_install.vpk` + `*_ftp/`)
 
 Some Vitamin releases ship in two halves: `TITLEID_install.vpk` holds only
@@ -100,14 +114,22 @@ reconstructed. Re-dump on hardware with NoNpDrm/FAGDec if you need one.
 
 ## Build
 
-CI builds every push:
+CI runs unit tests on every push. Branch builds upload the debug APK as a
+`vitamin-cleaner-<short-sha>` workflow artifact.
 
-```
-./gradlew testDebugUnitTest assembleDebug
-```
+Pushing a `v*` tag builds, signs and verifies `app-release.apk`, then creates
+a GitHub Release with `vitamin-cleaner-<version>.apk` and
+`vitamin-cleaner-<version>.apk.sha256`. Signing uses these repository secrets:
 
-The APK is uploaded as the `vitamin-cleaner-<short-sha>` workflow artifact.
-Tagging `v*` also attaches the APK to a GitHub Release.
+- `VITAMIN_KEYSTORE_BASE64` — base64 of the release keystore
+- `VITAMIN_KEYSTORE_PASSWORD`
+- `VITAMIN_KEY_ALIAS`
+- `VITAMIN_KEY_PASSWORD`
+
+To build a signed release locally, set `VITAMIN_KEYSTORE_FILE`,
+`VITAMIN_KEYSTORE_PASSWORD`, `VITAMIN_KEY_ALIAS` and `VITAMIN_KEY_PASSWORD`,
+then run `./gradlew assembleRelease`. Keep the keystore and passwords safe:
+every future in-app update must be signed with the same key.
 
 Local builds need JDK 17 and the Android SDK (compileSdk 34).
 
@@ -116,7 +138,9 @@ Local builds need JDK 17 and the Android SDK (compileSdk 34).
 - `app/src/main/java/com/isygold/vitamincleaner/VitaminCleaner.kt` — SELF
   parser, stub detector, streaming repacker and output validation
 - `CleanerViewModel.kt` — background job, progress, system save-dialog output
-- `MainActivity.kt` — Compose UI
+- `UpdateViewModel.kt` — GitHub Release checks, verified APK download, install state
+- `MainActivity.kt` — Compose UI, save/install pickers
 - `app/src/test/java/.../VitaminCleanerTest.kt` — JVM tests against synthetic
   SELFs shaped like the verified Limbo vector and the Unit 13 hooked-import
   layout
+- `app/src/test/java/.../UpdateVersionTest.kt` — updater version and checksum tests

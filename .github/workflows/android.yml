@@ -26,21 +26,86 @@ jobs:
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
 
+      - name: Check signing secrets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VITAMIN_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.VITAMIN_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.VITAMIN_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.VITAMIN_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required repository secret for signing: $name"
+              exit 1
+            fi
+          done
+
+      - name: Decode signing keystore
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          KEYSTORE_BASE64: ${{ secrets.VITAMIN_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/vitamin-release.keystore"
+          chmod 600 "$RUNNER_TEMP/vitamin-release.keystore"
+
       - name: Assemble debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: ./gradlew --no-daemon assembleDebug
 
       - name: Short sha
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: echo "short_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload debug APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v4
         with:
           name: vitamin-cleaner-${{ env.short_sha }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Release
+      - name: Assemble signed release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          VITAMIN_KEYSTORE_FILE: ${{ runner.temp }}/vitamin-release.keystore
+          VITAMIN_KEYSTORE_PASSWORD: ${{ secrets.VITAMIN_KEYSTORE_PASSWORD }}
+          VITAMIN_KEY_ALIAS: ${{ secrets.VITAMIN_KEY_ALIAS }}
+          VITAMIN_KEY_PASSWORD: ${{ secrets.VITAMIN_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease
+
+      - name: Verify and stage signed release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK" || { echo "::error::Signed release APK was not produced"; exit 1; }
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -maxdepth 2 -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          test -n "$APKSIGNER" || { echo "::error::apksigner not found in Android SDK"; exit 1; }
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="vitamin-cleaner-${VERSION}.apk"
+          mkdir -p dist
+          cp "$APK" "dist/$NAME"
+          (cd dist && sha256sum "$NAME" > "$NAME.sha256")
+          cat "dist/$NAME.sha256"
+
+      - name: Upload signed release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitamin-cleaner-${{ github.ref_name }}-signed
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: |
+            dist/*.apk
+            dist/*.sha256
           generate_release_notes: true

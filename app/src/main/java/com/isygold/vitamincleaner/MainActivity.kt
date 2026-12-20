@@ -1,8 +1,10 @@
 package com.isygold.vitamincleaner
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,11 +76,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
 
     private val vm: CleanerViewModel by viewModels()
+    private val updateVm: UpdateViewModel by viewModels()
+    private var pendingInstallPermission = false
 
     private val pickFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -137,20 +142,41 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val manageInstallPermission =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+            if (!pendingInstallPermission) return@registerForActivityResult
+            pendingInstallPermission = false
+            if (packageManager.canRequestPackageInstalls()) {
+                launchUpdateInstaller()
+            } else {
+                updateVm.onInstallPermissionNeeded()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        updateVm.checkForUpdates(silent = true)
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
+            val updateState by updateVm.state.collectAsStateWithLifecycle()
             var handledSaveRequest by rememberSaveable { mutableStateOf(0L) }
+            var handledInstallRequest by rememberSaveable { mutableStateOf(0L) }
             LaunchedEffect(state.saveRequestId) {
                 if (state.saveRequestId > handledSaveRequest) {
                     handledSaveRequest = state.saveRequestId
                     saveOutput.launch(state.suggestedName ?: "cleaned.vpk")
                 }
             }
+            LaunchedEffect(updateState.installRequestId) {
+                if (updateState.installRequestId > handledInstallRequest) {
+                    handledInstallRequest = updateState.installRequestId
+                    launchUpdateInstaller()
+                }
+            }
             AppTheme {
                 CleanerScreen(
                     state = state,
+                    updateState = updateState,
                     onPick = { pickFile.launch(arrayOf("*/*")) },
                     onPickFolder = { pickFolder.launch(null) },
                     onPickCompanionZip = { pickCompanionZip.launch(arrayOf("*/*")) },
@@ -158,10 +184,49 @@ class MainActivity : ComponentActivity() {
                     onPasswordUnlock = vm::submitPassword,
                     onCancel = vm::cancel,
                     onSave = vm::requestSave,
+                    onCheckUpdate = { updateVm.checkForUpdates() },
+                    onDownloadUpdate = updateVm::downloadUpdate,
+                    onInstallUpdate = updateVm::requestInstall,
                     onReset = vm::reset,
                     onShare = ::share,
                 )
             }
+        }
+    }
+
+    private fun launchUpdateInstaller() {
+        val file = updateVm.state.value.downloadedFile
+        if (file == null || !file.isFile) {
+            updateVm.onInstallFailed("the downloaded update is missing")
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstallPermission = true
+            val settings = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            )
+            runCatching { startActivity(settings) }.onFailure {
+                pendingInstallPermission = false
+                updateVm.onInstallFailed(
+                    it.message ?: "could not open install permission settings",
+                )
+            }
+            return
+        }
+        val apkUri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        }.getOrElse {
+            updateVm.onInstallFailed("could not share the downloaded APK")
+            return
+        }
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("update", apkUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(install) }.onFailure {
+            updateVm.onInstallFailed(it.message ?: "no package installer is available")
         }
     }
 
@@ -221,6 +286,7 @@ private val DarkScheme = darkColorScheme(
 @Composable
 private fun CleanerScreen(
     state: CleanerViewModel.State,
+    updateState: UpdateViewModel.State,
     onPick: () -> Unit,
     onPickFolder: () -> Unit,
     onPickCompanionZip: () -> Unit,
@@ -228,6 +294,9 @@ private fun CleanerScreen(
     onPasswordUnlock: (String) -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onReset: () -> Unit,
     onShare: (Uri) -> Unit,
 ) {
@@ -261,6 +330,13 @@ private fun CleanerScreen(
             Spacer(Modifier.height(4.dp))
 
             IntroCard()
+
+            UpdateCard(
+                state = updateState,
+                onCheck = onCheckUpdate,
+                onDownload = onDownloadUpdate,
+                onInstall = onInstallUpdate,
+            )
 
             SourceCard(
                 state = state,
@@ -386,6 +462,274 @@ private fun IntroCard() {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(
+    state: UpdateViewModel.State,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val errorColor = MaterialTheme.colorScheme.error
+
+    Card(shape = MaterialTheme.shapes.large) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_update),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "App updates",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "Installed version ${state.currentVersion}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                }
+            }
+
+            when (state.stage) {
+                UpdateViewModel.Stage.Idle -> {
+                    Text(
+                        "Check GitHub for a newer signed release.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = muted,
+                    )
+                    FilledTonalButton(
+                        onClick = onCheck,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Check for updates")
+                    }
+                }
+
+                UpdateViewModel.Stage.Checking -> {
+                    Text(
+                        "Checking for updates...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = muted,
+                    )
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                        strokeCap = StrokeCap.Round,
+                    )
+                }
+
+                UpdateViewModel.Stage.UpToDate -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "You're up to date.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    TextButton(onClick = onCheck) {
+                        Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Check again")
+                    }
+                }
+
+                UpdateViewModel.Stage.Available -> {
+                    val release = state.release
+                    if (release != null) {
+                        Text(
+                            "Version ${release.version} is available.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (release.notes.isNotBlank()) {
+                            val notes = release.notes.trim()
+                            Text(
+                                notes.take(1200) + if (notes.length > 1200) "..." else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onDownload,
+                                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_download),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Download update")
+                            }
+                            TextButton(onClick = onCheck) {
+                                Text("Check again")
+                            }
+                        }
+                        if (state.error != null) {
+                            Text(
+                                state.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = errorColor,
+                            )
+                        }
+                    } else {
+                        Text(
+                            "An update is available.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FilledTonalButton(
+                            onClick = onCheck,
+                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                        ) {
+                            Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Check again")
+                        }
+                    }
+                }
+
+                UpdateViewModel.Stage.Downloading -> {
+                    Text(
+                        "Downloading update...",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val total = state.totalBytes
+                    if (total != null && total > 0) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (state.downloadedBytes.toFloat() / total).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            strokeCap = StrokeCap.Round,
+                        )
+                        Text(
+                            "${formatBytes(state.downloadedBytes)} of ${formatBytes(total)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp),
+                            strokeCap = StrokeCap.Round,
+                        )
+                        Text(
+                            "${formatBytes(state.downloadedBytes)} downloaded",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                }
+
+                UpdateViewModel.Stage.Downloaded -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "Update downloaded and verified.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    state.release?.let {
+                        Text(
+                            "Version ${it.version} is ready to install.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = muted,
+                        )
+                    }
+                    Button(
+                        onClick = onInstall,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_system_update),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Install update")
+                    }
+                    if (state.message != null) {
+                        Text(
+                            state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = errorColor,
+                        )
+                    }
+                }
+
+                UpdateViewModel.Stage.Error -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = errorColor,
+                        )
+                        Text(
+                            "Update check failed",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        state.error ?: "Unknown error",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = errorColor,
+                    )
+                    FilledTonalButton(
+                        onClick = onCheck,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(Icons.Filled.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Try again")
+                    }
+                }
             }
         }
     }
