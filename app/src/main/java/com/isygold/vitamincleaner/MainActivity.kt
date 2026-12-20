@@ -58,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,10 +119,35 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private val saveOutput =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/octet-stream"),
+        ) { uri ->
+            if (uri == null) {
+                vm.onSaveDestinationCancelled()
+            } else {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+                vm.saveTo(uri)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             val state by vm.state.collectAsStateWithLifecycle()
+            var handledSaveRequest by rememberSaveable { mutableStateOf(0L) }
+            LaunchedEffect(state.saveRequestId) {
+                if (state.saveRequestId > handledSaveRequest) {
+                    handledSaveRequest = state.saveRequestId
+                    saveOutput.launch(state.suggestedName ?: "cleaned.vpk")
+                }
+            }
             AppTheme {
                 CleanerScreen(
                     state = state,
@@ -131,6 +157,7 @@ class MainActivity : ComponentActivity() {
                     onClean = vm::clean,
                     onPasswordUnlock = vm::submitPassword,
                     onCancel = vm::cancel,
+                    onSave = vm::requestSave,
                     onReset = vm::reset,
                     onShare = ::share,
                 )
@@ -200,6 +227,7 @@ private fun CleanerScreen(
     onClean: () -> Unit,
     onPasswordUnlock: (String) -> Unit,
     onCancel: () -> Unit,
+    onSave: () -> Unit,
     onReset: () -> Unit,
     onShare: (Uri) -> Unit,
 ) {
@@ -246,11 +274,18 @@ private fun CleanerScreen(
             }
 
             when (state.stage) {
+                CleanerViewModel.Stage.ReadyToSave,
                 CleanerViewModel.Stage.Done -> state.result?.let {
                     ResultCard(
                         result = it,
+                        saved = state.stage == CleanerViewModel.Stage.Done,
+                        suggestedName = state.suggestedName,
                         savedName = state.savedName,
+                        savedLocation = state.savedLocation,
                         savedUri = state.savedUri,
+                        message = state.message,
+                        saveError = state.saveError,
+                        onSave = onSave,
                         onShare = onShare,
                         onReset = onReset,
                     )
@@ -342,10 +377,12 @@ private fun IntroCard() {
                 Text(
                     "Repoints module_start and the NID_MODULE_START export at the real " +
                         "entry point, restores Vitamin-hooked I/O import stubs, deletes " +
-                        "sce_module/steroid.suprx, and repacks the archive. Installer-only " +
-                        "VPKs are merged with their _ftp folder or zip, zip-wrapped " +
-                        "releases are unwrapped automatically, and password-protected zips " +
-                        "are unlocked with the password you enter. Your input file is never modified.",
+                        "sce_module/steroid.suprx, and repacks the archive. When cleaning " +
+                        "finishes, pick any folder and filename in the system save dialog. " +
+                        "Installer-only VPKs are merged with their _ftp folder or zip, " +
+                        "zip-wrapped releases are unwrapped automatically, and " +
+                        "password-protected zips are unlocked with the password you enter. " +
+                        "Your input file is never modified.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -459,7 +496,7 @@ private fun ProgressCard(
         ) {
             Text(
                 when {
-                    saving -> "Saving to Downloads"
+                    saving -> "Saving cleaned VPK"
                     state.companionUri != null -> "Merging and cleaning"
                     else -> "Cleaning"
                 },
@@ -509,8 +546,14 @@ private fun ProgressCard(
 @Composable
 private fun ResultCard(
     result: VitaminCleaner.Result,
+    saved: Boolean,
+    suggestedName: String?,
     savedName: String?,
+    savedLocation: String?,
     savedUri: Uri?,
+    message: String?,
+    saveError: String?,
+    onSave: () -> Unit,
     onShare: (Uri) -> Unit,
     onReset: () -> Unit,
 ) {
@@ -537,13 +580,28 @@ private fun ResultCard(
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "Cleaned",
+                        if (saved) "Cleaned" else "Cleaned — ready to save",
                         style = MaterialTheme.typography.titleLarge,
                         color = content,
                     )
-                    if (savedName != null) {
+                    if (saved && savedName != null) {
                         Text(
-                            "Saved to Downloads/$savedName",
+                            if (savedLocation != null) {
+                                "Saved to $savedLocation"
+                            } else {
+                                "Saved as $savedName"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = content.copy(alpha = 0.8f),
+                        )
+                    } else if (!saved) {
+                        Text(
+                            if (suggestedName != null) {
+                                "Choose a folder and filename in the system dialog. " +
+                                    "Suggested: $suggestedName"
+                            } else {
+                                "Choose a folder and filename in the system dialog."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = content.copy(alpha = 0.8f),
                         )
@@ -589,18 +647,47 @@ private fun ResultCard(
                 )
             }
 
+            if (saveError != null) {
+                Text(
+                    saveError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else if (!saved && message != null) {
+                Text(
+                    message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = content.copy(alpha = 0.8f),
+                )
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(
-                    onClick = { savedUri?.let(onShare) },
-                    enabled = savedUri != null,
-                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                ) {
-                    Icon(Icons.Filled.Share, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Share")
+                if (saved) {
+                    Button(
+                        onClick = { savedUri?.let(onShare) },
+                        enabled = savedUri != null,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(Icons.Filled.Share, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Share")
+                    }
+                } else {
+                    Button(
+                        onClick = onSave,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_save),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save VPK...")
+                    }
                 }
                 TextButton(onClick = onReset) {
                     Icon(Icons.Filled.Refresh, null, Modifier.size(16.dp))

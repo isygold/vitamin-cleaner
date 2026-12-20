@@ -27,10 +27,13 @@ entries at a shared dead stub. The app:
 7. drops `sce_module/steroid.suprx`,
 8. repacks, reopens the output, and validates it before saving.
 
-Output goes to `Download/<name>-clean.vpk` via MediaStore, then can be shared.
-
-The input file is never modified. No storage permission is needed (the app
-targets API 29+ and uses MediaStore).
+After cleaning, the app opens Android's system **save dialog**
+(`ACTION_CREATE_DOCUMENT`) with a suggested filename (`<name>-clean.vpk`).
+You can browse to any folder the system file picker exposes, edit the
+filename, and confirm where to save. The validated VPK is then written to
+that chosen document through the Storage Access Framework. This grants the
+app access to the selected storage location for saving/sharing without
+requesting broad all-files permission. The input file is never modified.
 
 ## Split releases (`*_install.vpk` + `*_ftp/`)
 
@@ -112,7 +115,7 @@ Local builds need JDK 17 and the Android SDK (compileSdk 34).
 
 - `app/src/main/java/com/isygold/vitamincleaner/VitaminCleaner.kt` — SELF
   parser, stub detector, streaming repacker and output validation
-- `CleanerViewModel.kt` — background job, progress, MediaStore output
+- `CleanerViewModel.kt` — background job, progress, system save-dialog output
 - `MainActivity.kt` — Compose UI
 - `app/src/test/java/.../VitaminCleanerTest.kt` — JVM tests against synthetic
   SELFs shaped like the verified Limbo vector and the Unit 13 hooked-import

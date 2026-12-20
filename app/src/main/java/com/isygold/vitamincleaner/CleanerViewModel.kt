@@ -2,12 +2,9 @@ package com.isygold.vitamincleaner
 
 import android.app.Application
 import android.content.ContentResolver
-import android.content.ContentValues
 import android.net.Uri
-import android.os.Environment
 import android.os.SystemClock
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,7 +24,7 @@ import java.util.zip.ZipOutputStream
 
 class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
-    enum class Stage { Idle, Working, Saving, Done, AlreadyClean, NeedsFolder, NeedsPassword, Error }
+    enum class Stage { Idle, Working, Saving, ReadyToSave, Done, AlreadyClean, NeedsFolder, NeedsPassword, Error }
 
     data class State(
         val inputUri: Uri? = null,
@@ -40,8 +37,12 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         val processed: Long = 0L,
         val total: Long? = null,
         val result: VitaminCleaner.Result? = null,
+        val suggestedName: String? = null,
         val savedUri: Uri? = null,
         val savedName: String? = null,
+        val savedLocation: String? = null,
+        val saveError: String? = null,
+        val saveRequestId: Long = 0L,
         val message: String? = null,
         val error: String? = null,
         val passwordError: String? = null,
@@ -70,9 +71,12 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
     private var lastPublish = 0L
     private var password: String? = null
+    private var pendingOutput: File? = null
+    private var saveRequestCounter = 0L
 
     fun setInput(uri: Uri) {
         if (job?.isActive == true) return
+        cleanupPendingOutput()
         password = null
         val resolver = getApplication<Application>().contentResolver
         var name: String? = null
@@ -137,6 +141,7 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = _state.value
         val uri = snapshot.inputUri ?: return
         if (job?.isActive == true) return
+        cleanupPendingOutput()
         val selectedPassword = password
 
         cancelRequested = false
@@ -148,8 +153,11 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                 processed = 0,
                 total = snapshot.inputSize,
                 result = null,
+                suggestedName = null,
                 savedUri = null,
                 savedName = null,
+                savedLocation = null,
+                saveError = null,
                 message = null,
                 error = null,
                 passwordError = null,
@@ -222,22 +230,18 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
                     }
 
                     is VitaminCleaner.Outcome.Cleaned -> {
-                        _state.value = _state.value.copy(
-                            stage = Stage.Saving,
-                            result = outcome.result,
-                        )
                         val name = outputName(prep.vpkDisplayName)
-                        val saved = try {
-                            withContext(Dispatchers.IO) {
-                                saveToDownloads(resolver, outcome.result.file, name)
-                            }
-                        } finally {
-                            outcome.result.file.delete()
-                        }
+                        pendingOutput = outcome.result.file
                         _state.value = _state.value.copy(
-                            stage = Stage.Done,
-                            savedUri = saved,
-                            savedName = name,
+                            stage = Stage.ReadyToSave,
+                            result = outcome.result,
+                            suggestedName = name,
+                            savedUri = null,
+                            savedName = null,
+                            savedLocation = null,
+                            saveError = null,
+                            message = null,
+                            saveRequestId = ++saveRequestCounter,
                             processed = outcome.result.size,
                         )
                     }
@@ -286,8 +290,91 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reset() {
         if (job?.isActive == true) return
+        cleanupPendingOutput()
         password = null
         _state.value = State()
+    }
+
+    fun requestSave() {
+        if (job?.isActive == true) return
+        val current = _state.value
+        if (current.stage != Stage.ReadyToSave || current.result == null) return
+        val pending = pendingOutput
+        if (pending == null || !pending.isFile) {
+            _state.value = current.copy(
+                stage = Stage.Error,
+                error = "The cleaned VPK is no longer available in the cache. Clean the source again.",
+            )
+            return
+        }
+        _state.value = current.copy(
+            saveError = null,
+            message = null,
+            saveRequestId = ++saveRequestCounter,
+        )
+    }
+
+    fun onSaveDestinationCancelled() {
+        if (job?.isActive == true) return
+        val current = _state.value
+        if (current.stage == Stage.ReadyToSave) {
+            _state.value = current.copy(
+                saveError = null,
+                message = "No save location selected. Choose a folder and filename when ready.",
+            )
+        }
+    }
+
+    fun saveTo(uri: Uri) {
+        if (job?.isActive == true) return
+        val snapshot = _state.value
+        val pending = pendingOutput
+        val result = snapshot.result
+        if (snapshot.stage != Stage.ReadyToSave || pending == null || !pending.isFile || result == null) {
+            _state.value = snapshot.copy(
+                stage = Stage.Error,
+                error = "The cleaned VPK is no longer available in the cache. Clean the source again.",
+            )
+            return
+        }
+
+        cancelRequested = false
+        job = viewModelScope.launch {
+            _state.value = _state.value.copy(
+                stage = Stage.Saving,
+                message = null,
+                saveError = null,
+                error = null,
+            )
+            val resolver = getApplication<Application>().contentResolver
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    writeToDocument(resolver, pending, uri)
+                }
+                pending.delete()
+                if (pendingOutput === pending) pendingOutput = null
+                _state.value = _state.value.copy(
+                    stage = Stage.Done,
+                    savedUri = uri,
+                    savedName = saved.name,
+                    savedLocation = saved.location,
+                    processed = result.size,
+                    message = null,
+                    saveError = null,
+                )
+            } catch (e: CancelledException) {
+                _state.value = _state.value.copy(
+                    stage = Stage.ReadyToSave,
+                    message = "Save cancelled.",
+                )
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    stage = Stage.ReadyToSave,
+                    saveError = "Could not save the cleaned VPK: " +
+                        (e.message ?: e.javaClass.simpleName),
+                )
+            }
+        }
     }
 
     private fun sentence(text: String): String =
@@ -560,39 +647,50 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun outputName(input: String?): String {
-        val raw = input ?: "game.vpk"
+        val raw = (input ?: "game.vpk")
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .ifBlank { "game.vpk" }
         val dot = raw.lastIndexOf('.')
-        val base = if (dot > 0) raw.substring(0, dot) else raw
+        val base = (if (dot > 0) raw.substring(0, dot) else raw).ifBlank { "game" }
         return "$base-clean.vpk"
     }
 
-    private fun saveToDownloads(
+    private data class SavedDocument(
+        val name: String,
+        val location: String?,
+    )
+
+    private fun writeToDocument(
         resolver: ContentResolver,
         file: File,
-        name: String,
-    ): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values)
-            ?: throw CleanerException("could not create the output file in Downloads")
-
-        try {
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { ins -> ins.copyTo(out, 256 * 1024) }
-            } ?: throw CleanerException("could not open the output file")
-            val done = ContentValues().apply {
-                put(MediaStore.MediaColumns.IS_PENDING, 0)
+        uri: Uri,
+    ): SavedDocument {
+        resolver.openOutputStream(uri, "w")?.use { out ->
+            file.inputStream().buffered(1 shl 20).use { ins ->
+                copyStream(ins, out, isCancelled = { false })
             }
-            resolver.update(uri, done, null, null)
-        } catch (e: Exception) {
-            runCatching { resolver.delete(uri, null, null) }
-            throw e
+        } ?: throw CleanerException("could not open the selected save location")
+
+        val name = displayName(resolver, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "cleaned.vpk"
+        return SavedDocument(name = name, location = documentPath(uri))
+    }
+
+    private fun documentPath(uri: Uri): String? {
+        val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+        val path = when {
+            id.startsWith("primary:") -> id.removePrefix("primary:")
+            id.startsWith("raw:") -> id.removePrefix("raw:")
+            id.contains(':') && !id.startsWith("msf:") -> id.replaceFirst(':', '/')
+            else -> return null
         }
-        return uri
+        return path.trimStart('/').takeIf { it.isNotBlank() }
+    }
+
+    private fun cleanupPendingOutput() {
+        pendingOutput?.delete()
+        pendingOutput = null
     }
 }
