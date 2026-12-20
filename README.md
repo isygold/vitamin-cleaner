@@ -27,6 +27,11 @@ entries at a shared dead stub. The app:
 7. drops `sce_module/steroid.suprx`,
 8. repacks, reopens the output, and validates it before saving.
 
+While a VPK is being prepared, cleaned or saved, the app shows an ongoing
+notification with progress; when saving finishes it posts a completion
+notification showing the filename/location. Android 13+ asks for notification
+permission once on first launch.
+
 After cleaning, the app opens Android's system **save dialog**
 (`ACTION_CREATE_DOCUMENT`) with a suggested filename (`<name>-clean.vpk`).
 You can browse to any folder the system file picker exposes, edit the

@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
@@ -64,6 +65,14 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            _state.collect { current ->
+                CleaningNotifications.sync(getApplication(), current)
+            }
+        }
+    }
 
     @Volatile
     private var cancelRequested = false
