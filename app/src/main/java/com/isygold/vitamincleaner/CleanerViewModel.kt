@@ -23,6 +23,12 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+internal fun progressPercent(processed: Long, total: Long?): Int? {
+    if (total == null || total <= 0) return null
+    val done = processed.coerceAtLeast(0).toDouble()
+    return ((done * 100.0) / total.toDouble()).toInt().coerceIn(0, 100)
+}
+
 class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
     enum class Stage { Idle, Working, Saving, ReadyToSave, Done, AlreadyClean, NeedsFolder, NeedsPassword, Error }
@@ -160,7 +166,7 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = snapshot.copy(
                 stage = Stage.Working,
                 processed = 0,
-                total = snapshot.inputSize,
+                total = null,
                 result = null,
                 suggestedName = null,
                 savedUri = null,
@@ -349,8 +355,11 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
 
         cancelRequested = false
         job = viewModelScope.launch {
+            lastPublish = 0L
             _state.value = _state.value.copy(
                 stage = Stage.Saving,
+                processed = 0,
+                total = pending.length().takeIf { it > 0 },
                 message = null,
                 saveError = null,
                 error = null,
@@ -358,7 +367,9 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
             val resolver = getApplication<Application>().contentResolver
             try {
                 val saved = withContext(Dispatchers.IO) {
-                    writeToDocument(resolver, pending, uri)
+                    writeToDocument(resolver, pending, uri) { done ->
+                        publishProgress(done)
+                    }
                 }
                 pending.delete()
                 if (pendingOutput === pending) pendingOutput = null
@@ -674,10 +685,11 @@ class CleanerViewModel(app: Application) : AndroidViewModel(app) {
         resolver: ContentResolver,
         file: File,
         uri: Uri,
+        onProgress: (Long) -> Unit,
     ): SavedDocument {
         resolver.openOutputStream(uri, "w")?.use { out ->
             file.inputStream().buffered(1 shl 20).use { ins ->
-                copyStream(ins, out, isCancelled = { false })
+                copyStream(ins, out, isCancelled = { false }, onProgress = onProgress)
             }
         } ?: throw CleanerException("could not open the selected save location")
 

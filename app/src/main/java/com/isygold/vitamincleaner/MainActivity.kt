@@ -871,10 +871,16 @@ private fun ProgressCard(
                 style = MaterialTheme.typography.titleMedium,
             )
 
-            val total = state.total
-            if (!saving && total != null && total > 0) {
+            val total = state.total?.takeIf { it > 0 }
+            val percent = progressPercent(state.processed, total)
+            val fraction = if (total != null) {
+                (state.processed.toDouble() / total.toDouble()).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            if (total != null && percent != null) {
                 LinearProgressIndicator(
-                    progress = { (state.processed.toFloat() / total).coerceIn(0f, 1f) },
+                    progress = { fraction.toFloat() },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(6.dp),
@@ -895,7 +901,14 @@ private fun ProgressCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "${formatBytes(state.processed)} processed",
+                    if (total != null && percent != null) {
+                        val action = if (saving) "saved" else "processed"
+                        "$percent% • ${formatBytes(state.processed)} of " +
+                            "${formatBytes(total)} $action"
+                    } else {
+                        "${formatBytes(state.processed)} processed"
+                    },
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

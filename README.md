@@ -28,7 +28,8 @@ entries at a shared dead stub. The app:
 8. repacks, reopens the output, and validates it before saving.
 
 While a VPK is being prepared, cleaned or saved, the app shows an ongoing
-notification with progress; when saving finishes it posts a completion
+notification with percentage progress; the in-app progress card also shows
+the percentage and bytes completed. When saving finishes it posts a completion
 notification showing the filename/location. Android 13+ asks for notification
 permission once on first launch.
 

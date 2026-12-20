@@ -34,25 +34,20 @@ internal object CleaningNotifications {
         ensureChannel(context)
 
         val saving = state.stage == CleanerViewModel.Stage.Saving
-        val title = when {
+        val baseTitle = when {
             saving -> "Saving cleaned VPK"
             state.companionUri != null -> "Merging and cleaning VPK"
             else -> "Cleaning VPK"
         }
-        val name = state.inputName?.takeIf { it.isNotBlank() } ?: "VPK"
-        val done = state.processed.coerceAtLeast(0)
-        val total = state.total
-        val hasProgress = !saving && total != null && total > 0
-        val percent = if (hasProgress) {
-            ((done.toDouble() * 100.0) / total!!.toDouble()).toInt().coerceIn(0, 100)
-        } else {
-            0
-        }
-        val text = when {
+        val label = when {
             saving -> state.suggestedName ?: "Writing validated archive"
-            hasProgress -> "$name — $percent%"
-            else -> name
+            else -> state.inputName?.takeIf { it.isNotBlank() } ?: "VPK"
         }
+        val done = state.processed.coerceAtLeast(0)
+        val total = state.total?.takeIf { it > 0 }
+        val percent = progressPercent(done, total)
+        val title = if (percent != null) "$baseTitle — $percent%" else baseTitle
+        val text = if (percent != null) "$label — $percent%" else label
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_clean)
@@ -67,7 +62,7 @@ internal object CleaningNotifications {
             .setSilent(true)
             .setShowWhen(false)
 
-        if (hasProgress) {
+        if (percent != null) {
             builder.setProgress(100, percent, false)
         } else {
             builder.setProgress(0, 0, true)
