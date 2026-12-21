@@ -16,9 +16,8 @@ A `.vpk` is only an archive container, so homebrew VPKs are fine — the problem
 is a commercial VPK produced by Vitamin or Maidump, not the extension itself.
 NoNpDrm and FAGDec are the recommended dump methods.
 
-This is the Android front end for
-[`vitamin-cleaner`](https://github.com/isygold/vitamin-cleaner) (the Termux
-Python CLI). The patching logic is a direct Kotlin port of the validated CLI.
+This is the Android front end for the Termux Python CLI in
+[`cli/`](cli/). The patching logic is a direct Kotlin port of the validated CLI.
 
 ## What it does
 
