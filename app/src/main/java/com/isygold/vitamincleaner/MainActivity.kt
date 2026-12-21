@@ -471,8 +471,15 @@ private fun IntroCard() {
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Remove the Vitamin loader",
+                    "Repair a legacy Vitamin dump",
                     style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "Prefer NoNpDrm or FAGDec if you can re-dump. Vita3K does not " +
+                        "support Vitamin dumps, and Vitamin's developers warn that it " +
+                        "can corrupt game data or saves.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     "Repoints module_start and the NID_MODULE_START export at the real " +
@@ -1344,8 +1351,9 @@ private fun Disclaimer() {
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "Handles decrypted Vitamin dumps only. This is not a NoNpDrm dump: a " +
-                    "genuine NoNpDrm dump has to be re-dumped on a Vita with NoNpDrm/FAGDec.",
+                "Repairs existing Vitamin dumps only. This is not a NoNpDrm dump: a " +
+                    "genuine NoNpDrm dump has to be re-dumped on a Vita with NoNpDrm/FAGDec, " +
+                    "and this app cannot repair game data or saves corrupted during dumping.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

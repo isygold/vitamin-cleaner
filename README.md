@@ -1,7 +1,20 @@
 # Vitamin Cleaner (Android)
 
+> **Legacy repair tool.** Prefer NoNpDrm or FAGDec if you can re-dump. Vita3K
+> does not support Vitamin dumps, and Vitamin's own developers warn that it can
+> corrupt game data or saves. This app repairs existing Vitamin dumps; it cannot
+> create a NoNpDrm dump or fix corruption already introduced during dumping.
+
 Removes the Vitamin loader from a PS Vita VPK so the game installs and runs in
 Vita3K without the *"Vitamin dumps are not supported"* rejection.
+
+## Vita3K compatibility
+
+Vita3K's quickstart lists `.pkg`, VCI, NoNpDrm, FAGDec, and manually decrypted
+games as supported; Vitamin dumps are unsupported and Maidump is unstable.
+A `.vpk` is only an archive container, so homebrew VPKs are fine — the problem
+is a commercial VPK produced by Vitamin or Maidump, not the extension itself.
+NoNpDrm and FAGDec are the recommended dump methods.
 
 This is the Android front end for
 [`vitamin-cleaner`](https://github.com/isygold/vitamin-cleaner) (the Termux
@@ -54,6 +67,9 @@ continues after you allow it.
 Releases are signed with a persistent release key. `v1.4.0` is the first
 signed build, so the old debug-signed APK must be uninstalled once before
 installing `v1.4.0`; later signed releases can update it in place.
+
+The `v1.4.0` -> `v1.4.1` in-app update was verified on device, including the
+percentage progress shown in the notification and in-app progress card.
 
 ## Split releases (`*_install.vpk` + `*_ftp/`)
 
@@ -116,7 +132,11 @@ No offsets are hardcoded. The app refuses instead of guessing when:
 This produces a **de-Vitaminized decrypted dump**, not a NoNpDrm dump. A
 genuine NoNpDrm dump keeps the original encrypted PFS/eboot plus a fake
 `work.bin` license; Vitamin replaced that encrypted data, so it cannot be
-reconstructed. Re-dump on hardware with NoNpDrm/FAGDec if you need one.
+reconstructed.
+
+Cleaning removes the loader and restores the patched entry points and imports,
+but it cannot repair game data or saves that Vitamin corrupted while dumping.
+If you can re-dump, use NoNpDrm or FAGDec on hardware instead.
 
 ## Build
 
